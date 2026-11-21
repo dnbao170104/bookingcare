@@ -16,6 +16,10 @@ const MESSAGES = {
     vi: "Email đã tồn tại trong hệ thống",
     en: "Email already exists",
   },
+  invalidRole: {
+    vi: "Vai trò (roleId) không hợp lệ hoặc không tồn tại",
+    en: "Invalid or non-existent roleId",
+  },
   userNotFound: {
     vi: "Không tìm thấy người dùng",
     en: "User not found",
@@ -57,7 +61,7 @@ const checkUserEmail = async (email) => {
   return !!user;
 };
 
-const handleRegister = async (data, lang = "vi") => {
+const handleRegister = async (data = {}, lang = "vi") => {
   const { email, password, firstName, lastName, address, gender, roleId } =
     data;
 
@@ -85,9 +89,25 @@ const handleRegister = async (data, lang = "vi") => {
     };
   }
 
+  const targetRoleId = roleId ? String(roleId).trim() : "R3";
+  const validRole = await db.Allcode.findOne({
+    where: {
+      key: targetRoleId,
+      type: "ROLE",
+    },
+    attributes: ["key"],
+    raw: true,
+  });
+
+  if (!validRole) {
+    return {
+      errCode: 4,
+      message: getMsg("invalidRole", lang),
+    };
+  }
+
   const hashedPassword = await hashPassword(password);
 
-  // Chuẩn hóa gender về boolean (mặc định true nếu không truyền)
   let normalizedGender = true;
   if (typeof gender === "boolean") {
     normalizedGender = gender;
@@ -107,7 +127,7 @@ const handleRegister = async (data, lang = "vi") => {
     lastName: lastName.trim(),
     address: address ? address.trim() : null,
     gender: normalizedGender,
-    roleId: roleId || "R3", // Ví dụ mặc định bệnh nhân
+    roleId: targetRoleId,
   });
 
   const userObj = createdUser.get({ plain: true });

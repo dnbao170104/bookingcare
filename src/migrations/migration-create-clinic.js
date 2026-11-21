@@ -20,14 +20,11 @@ module.exports = {
         type: Sequelize.TEXT,
         allowNull: true,
       },
-      descriptionHTML: {
+      description: {
         type: Sequelize.TEXT("long"),
         allowNull: false,
       },
-      descriptionMarkdown: {
-        type: Sequelize.TEXT("long"),
-        allowNull: false,
-      },
+     
       createdAt: {
         allowNull: false,
         type: Sequelize.DATE,

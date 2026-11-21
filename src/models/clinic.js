@@ -10,10 +10,6 @@ module.exports = (sequelize, DataTypes) => {
         as: "clinicData",
       });
       // Hoặc liên kết với bảng Markdown nếu dùng chung cấu trúc quản lý bài viết
-      Clinic.hasMany(models.Markdown, {
-        foreignKey: "clinicId",
-        as: "clinicMarkdownData",
-      });
     }
   }
 
@@ -22,8 +18,7 @@ module.exports = (sequelize, DataTypes) => {
       name: DataTypes.STRING,
       address: DataTypes.STRING,
       image: DataTypes.TEXT,
-      descriptionHTML: DataTypes.TEXT("long"),
-      descriptionMarkdown: DataTypes.TEXT("long"),
+      description: DataTypes.TEXT("long"),
     },
     {
       sequelize,
