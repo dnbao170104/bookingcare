@@ -11,6 +11,14 @@ module.exports = (sequelize, DataTypes) => {
           as: "Doctor_InforData",
         });
       }
+
+      if (models.Specialty) {
+        Doctor_Infor.belongsTo(models.Specialty, {
+          foreignKey: "specialtyId",
+          targetKey: "id",
+          as: "specialtyData",
+        });
+      }
     }
   }
 
@@ -19,6 +27,30 @@ module.exports = (sequelize, DataTypes) => {
       doctorId: {
         type: DataTypes.INTEGER,
         allowNull: false,
+      },
+      specialtyId: {
+        type: DataTypes.INTEGER,
+        allowNull: true,
+      },
+      clinicId: {
+        type: DataTypes.INTEGER,
+        allowNull: true,
+      },
+      addressClinic: {
+        type: DataTypes.STRING,
+        allowNull: true,
+      },
+      nameClinic: {
+        type: DataTypes.STRING,
+        allowNull: true,
+      },
+      note: {
+        type: DataTypes.STRING,
+        allowNull: true,
+      },
+      count: {
+        type: DataTypes.INTEGER,
+        defaultValue: 0,
       },
       consultationFee: {
         type: DataTypes.DECIMAL(12, 2),

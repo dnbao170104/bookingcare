@@ -21,6 +21,46 @@ const handleCreateBooking = async (req, res) => {
   }
 };
 
+const handleGetBookingDetail = async (req, res) => {
+  try {
+    const lang = resolveLang(req);
+    const { id } = req.query;
+    const result = await bookingService.getBookingDetail(id, lang);
+    const statusCode =
+      result.errCode === 0 ? 200 : result.errCode === 2 ? 404 : 400;
+    return res.status(statusCode).json(result);
+  } catch (error) {
+    console.error("Get booking detail error:", error);
+    return res.status(500).json({
+      errCode: -1,
+      message:
+        resolveLang(req) === "en"
+          ? "Internal server error"
+          : "Lỗi máy chủ nội bộ",
+    });
+  }
+};
+
+const handleCancelBooking = async (req, res) => {
+  try {
+    const lang = resolveLang(req);
+    const { id } = req.body;
+    const result = await bookingService.cancelBooking(id, lang);
+    const statusCode =
+      result.errCode === 0 ? 200 : result.errCode === 2 ? 404 : 400;
+    return res.status(statusCode).json(result);
+  } catch (error) {
+    console.error("Cancel booking error:", error);
+    return res.status(500).json({
+      errCode: -1,
+      message:
+        resolveLang(req) === "en"
+          ? "Internal server error"
+          : "Lỗi máy chủ nội bộ",
+    });
+  }
+};
+
 const handleConfirmDeposit = async (req, res) => {
   try {
     const lang = resolveLang(req);
@@ -41,5 +81,7 @@ const handleConfirmDeposit = async (req, res) => {
 
 module.exports = {
   handleCreateBooking,
+  handleGetBookingDetail,
+  handleCancelBooking,
   handleConfirmDeposit,
 };

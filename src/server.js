@@ -1,9 +1,18 @@
 require("dotenv").config();
 const express = require("express");
+const cors = require("cors");
 const apiRoutes = require("./route/api");
 const { resolveLanguage } = require("./middlewares/languageMiddleware");
 
 const app = express();
+
+app.use(
+  cors({
+    origin: "http://localhost:5173",
+    methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allowedHeaders: ["Content-Type", "Authorization"],
+  }),
+);
 
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
@@ -12,7 +21,7 @@ app.use(express.urlencoded({ extended: true }));
 app.use(resolveLanguage);
 
 // Routes
-app.use("/api/v1", apiRoutes);
+app.use("/api", apiRoutes);
 
 const port = process.env.PORT || 8080;
 app.listen(port, () => {

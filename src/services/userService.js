@@ -20,6 +20,14 @@ const MESSAGES = {
     vi: "Vai trò (roleId) không hợp lệ hoặc không tồn tại",
     en: "Invalid or non-existent roleId",
   },
+  forbiddenAdminRegister: {
+    vi: "Không thể đăng ký tài khoản Admin qua cổng đăng ký",
+    en: "Admin accounts cannot be registered publicly",
+  },
+  accountDisabled: {
+    vi: "Tài khoản đã bị vô hiệu hóa, vui lòng liên hệ quản trị viên",
+    en: "Account has been disabled, please contact administrator",
+  },
   userNotFound: {
     vi: "Không tìm thấy người dùng",
     en: "User not found",
@@ -72,6 +80,14 @@ const handleRegister = async (data = {}, lang = "vi") => {
     };
   }
 
+  // Tuyệt đối không cho đăng ký tài khoản Admin (R1) từ cổng đăng ký
+  if (roleId && String(roleId).trim().toUpperCase() === "R1") {
+    return {
+      errCode: 403,
+      message: getMsg("forbiddenAdminRegister", lang),
+    };
+  }
+
   const normalizedEmail = email.trim().toLowerCase();
   const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
   if (!emailRegex.test(normalizedEmail)) {
@@ -89,7 +105,8 @@ const handleRegister = async (data = {}, lang = "vi") => {
     };
   }
 
-  const targetRoleId = roleId ? String(roleId).trim() : "R3";
+  // Cổng đăng ký tự do chỉ cấp quyền bệnh nhân (R3)
+  const targetRoleId = "R3";
   const validRole = await db.Allcode.findOne({
     where: {
       key: targetRoleId,
@@ -120,7 +137,7 @@ const handleRegister = async (data = {}, lang = "vi") => {
     normalizedGender = false;
   }
 
-  const createdUser = await db.User.create({
+  const createPayload = {
     email: normalizedEmail,
     password: hashedPassword,
     firstName: firstName.trim(),
@@ -128,7 +145,13 @@ const handleRegister = async (data = {}, lang = "vi") => {
     address: address ? address.trim() : null,
     gender: normalizedGender,
     roleId: targetRoleId,
-  });
+  };
+
+  if (db.User.rawAttributes?.isActive) {
+    createPayload.isActive = true;
+  }
+
+  const createdUser = await db.User.create(createPayload);
 
   const userObj = createdUser.get({ plain: true });
   delete userObj.password;
@@ -161,6 +184,14 @@ const handleLogin = async (email, password, lang = "vi") => {
     };
   }
 
+  // Chặn tài khoản đã bị vô hiệu hóa
+  if (user.isActive === false || user.isActive === 0) {
+    return {
+      errCode: 403,
+      message: getMsg("accountDisabled", lang),
+    };
+  }
+
   const isPasswordValid = bcrypt.compareSync(password, user.password);
   if (!isPasswordValid) {
     return {
@@ -187,6 +218,7 @@ const getAllUsers = async (userId = "ALL", lang = "vi") => {
     "address",
     "gender",
     "roleId",
+    ...(db.User.rawAttributes?.isActive ? ["isActive"] : []),
     "createdAt",
     "updatedAt",
   ];

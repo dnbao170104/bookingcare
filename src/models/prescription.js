@@ -25,9 +25,9 @@ module.exports = (sequelize, DataTypes) => {
       bookingId: DataTypes.INTEGER,
       doctorId: DataTypes.INTEGER,
       patientId: DataTypes.INTEGER,
-      medicineName: DataTypes.STRING,
-      usage: DataTypes.STRING,
-      quantity: DataTypes.INTEGER,
+      medicineName: DataTypes.STRING, // ten thuoc
+      usage: DataTypes.STRING, // cách dùng
+      quantity: DataTypes.INTEGER, // so luong
     },
     {
       sequelize,
