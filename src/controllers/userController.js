@@ -1,4 +1,5 @@
 const userService = require("../services/userService");
+const { createAccessToken } = require("../services/authToken");
 
 const handleRegister = async (req, res) => {
   try {
@@ -23,6 +24,9 @@ const handleLogin = async (req, res) => {
     const lang = req.lang || "vi";
     const { email, password } = req.body || {};
     const result = await userService.handleLogin(email, password, lang);
+    if (result.errCode === 0) {
+      result.token = createAccessToken(result.user);
+    }
     const statusCode = result.errCode === 0 ? 200 : 400;
     return res.status(statusCode).json(result);
   } catch (error) {

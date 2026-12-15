@@ -3,6 +3,14 @@ const { Model } = require("sequelize");
 module.exports = (sequelize, DataTypes) => {
   class User extends Model {
     static associate(models) {
+      if (models.Doctor_Infor) {
+        User.hasOne(models.Doctor_Infor, {
+          foreignKey: "doctorId",
+          sourceKey: "id",
+          as: "Doctor_Infor",
+        });
+      }
+
       if (models.Allcode) {
         User.belongsTo(models.Allcode, {
           foreignKey: "roleId",

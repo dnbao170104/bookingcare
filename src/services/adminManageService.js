@@ -1,5 +1,6 @@
 const crypto = require("crypto");
 const db = require("../models");
+const { hashPassword } = require("./userService");
 
 const getAllUsers = async () => {
   const users = await db.User.findAll({
@@ -8,6 +9,7 @@ const getAllUsers = async () => {
       ? [
           {
             model: db.Doctor_Infor,
+            as: "Doctor_Infor",
             required: false,
           },
         ]
@@ -61,7 +63,7 @@ const upsertUserAndDoctorInfor = async (data = {}, lang = "vi") => {
     };
     if (email) updateFields.email = String(email).trim();
     if (password && String(password).trim()) {
-      updateFields.password = String(password).trim();
+      updateFields.password = await hashPassword(String(password).trim());
     }
     await userRecord.update(updateFields);
   } else {
@@ -82,8 +84,8 @@ const upsertUserAndDoctorInfor = async (data = {}, lang = "vi") => {
       email: String(email).trim(),
       password:
         password && String(password).trim()
-          ? String(password).trim()
-          : crypto.randomBytes(8).toString("hex"),
+          ? await hashPassword(String(password).trim())
+          : await hashPassword(crypto.randomBytes(8).toString("hex")),
       firstName: firstName || "",
       lastName: lastName || "",
       phoneNumber: phoneNumber || "",
@@ -141,16 +143,27 @@ const deleteUserById = async (id, lang = "vi") => {
   if (!id) {
     return { errCode: 1, message: "Thiếu ID người dùng" };
   }
-  const deleted = await db.User.destroy({ where: { id: Number(id) } });
-  if (!deleted) {
+  const user = await db.User.findOne({ where: { id: Number(id) } });
+  if (!user) {
     return {
       errCode: 2,
       message: lang === "en" ? "User not found" : "Không tìm thấy người dùng",
     };
   }
+  if (user.roleId === "R1") {
+    return {
+      errCode: 403,
+      message:
+        lang === "en"
+          ? "Admin accounts cannot be deactivated"
+          : "Không thể vô hiệu hóa tài khoản Admin.",
+    };
+  }
+  await user.update({ isActive: false });
   return {
     errCode: 0,
-    message: lang === "en" ? "Deleted user" : "Đã xóa người dùng",
+    message:
+      lang === "en" ? "User deactivated" : "Đã vô hiệu hóa người dùng",
   };
 };
 
@@ -234,8 +247,11 @@ const createDoctorAccount = async (payload = {}) => {
 
   const doctorUser = await db.User.create({
     email: String(email).trim(),
-    password:
-      password && String(password).trim() ? String(password).trim() : "123456",
+    password: await hashPassword(
+      password && String(password).trim()
+        ? String(password).trim()
+        : "123456",
+    ),
     firstName: firstName || "",
     lastName: lastName || "",
     phoneNumber: phoneNumber || "",
