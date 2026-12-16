@@ -1,4 +1,5 @@
 const bookingService = require("../services/bookingService");
+const bookingSchedulerService = require("../services/bookingSchedulerService");
 
 const resolveLang = (req) =>
   req.lang || req.query.lang || req.headers["accept-language"] || "vi";
@@ -11,6 +12,27 @@ const handleCreateBooking = async (req, res) => {
     return res.status(statusCode).json(result);
   } catch (error) {
     console.error("Create booking error:", error);
+    return res.status(500).json({
+      errCode: -1,
+      message:
+        resolveLang(req) === "en"
+          ? "Internal server error"
+          : "Lỗi máy chủ nội bộ",
+    });
+  }
+};
+
+const handleVerifyBooking = async (req, res) => {
+  try {
+    const result = await bookingSchedulerService.verifyBookingByToken(
+      req.query.bookingId,
+      req.query.token,
+    );
+    const statusCode =
+      result.errCode === 0 ? 200 : result.errCode === 2 ? 404 : 400;
+    return res.status(statusCode).json(result);
+  } catch (error) {
+    console.error("Verify booking error:", error);
     return res.status(500).json({
       errCode: -1,
       message:
@@ -81,6 +103,7 @@ const handleConfirmDeposit = async (req, res) => {
 
 module.exports = {
   handleCreateBooking,
+  handleVerifyBooking,
   handleGetBookingDetail,
   handleCancelBooking,
   handleConfirmDeposit,

@@ -5,8 +5,9 @@ const userController = require("../controllers/userController");
 const scheduleController = require("../controllers/scheduleController");
 const commissionController = require("../controllers/commissionController");
 const specialtyClinicController = require("../controllers/specialtyClinicController");
-const doctorManageService = require("../services/doctorManageService");
-const adminManageService = require("../services/adminManageService");
+const doctorManageController = require("../controllers/doctorManageController");
+const adminManageController = require("../controllers/adminManageController");
+const clinicAndDoctorController = require("../controllers/clinicAndDoctorController");
 const {
   authenticateToken,
   authorizeRole,
@@ -17,9 +18,14 @@ router.post("/login", userController.handleLogin);
 
 // Users
 router.get("/get-all-users", userController.getAllUsers);
+router.get(
+  "/get-detail-doctor-by-id",
+  userController.handleGetDoctorDetailById,
+);
 
 // Booking & Deposit (30%)
 router.post("/patient-booking", bookingController.handleCreateBooking);
+router.get("/verify-booking", bookingController.handleVerifyBooking);
 router.post("/booking/confirm-deposit", bookingController.handleConfirmDeposit);
 
 // Schedule
@@ -48,121 +54,45 @@ router.get(
   "/get-detail-specialty-by-id",
   specialtyClinicController.handleGetDetailSpecialtyById,
 );
+
+// Public clinic and doctor APIs
+router.get("/clinics", clinicAndDoctorController.handleGetClinics);
+router.get("/doctors", clinicAndDoctorController.handleGetDoctors);
+
 // Doctor APIs
 router.use("/doctor", authenticateToken, authorizeRole("R2"));
 
-router.post("/doctor/bulk-create-schedule", async (req, res) => {
-  try {
-    const result = await doctorManageService.saveBulkSchedule(
-      req.body,
-      req.query.lang,
-    );
-    return res.status(200).json(result);
-  } catch (e) {
-    return res.status(500).json({ errCode: -1, message: e.message });
-  }
-});
-
-router.get("/doctor/list-patient", async (req, res) => {
-  try {
-    const result = await doctorManageService.getListPatientForDoctor(
-      req.query,
-      req.query.lang,
-    );
-    return res.status(200).json(result);
-  } catch (e) {
-    return res.status(500).json({ errCode: -1, message: e.message });
-  }
-});
-
-router.post("/doctor/update-booking-status", async (req, res) => {
-  try {
-    const result = await doctorManageService.updateDoctorBookingStatus(
-      req.body,
-      req.query.lang,
-    );
-    return res.status(200).json(result);
-  } catch (e) {
-    return res.status(500).json({ errCode: -1, message: e.message });
-  }
-});
+router.post(
+  "/doctor/bulk-create-schedule",
+  doctorManageController.handleSaveBulkSchedule,
+);
+router.get(
+  "/doctor/list-patient",
+  doctorManageController.handleGetListPatientForDoctor,
+);
+router.post(
+  "/doctor/update-booking-status",
+  doctorManageController.handleUpdateDoctorBookingStatus,
+);
 
 // Admin APIs
 router.use("/admin", authenticateToken, authorizeRole("R1"));
 
-router.get("/admin/users", async (req, res) => {
-  try {
-    const result = await adminManageService.getAllUsers();
-    return res.status(200).json(result);
-  } catch (e) {
-    return res.status(500).json({ errCode: -1, message: e.message });
-  }
-});
-
-router.post("/admin/users", async (req, res) => {
-  try {
-    const result = await adminManageService.upsertUserAndDoctorInfor(
-      req.body,
-      req.query.lang,
-    );
-    return res.status(200).json(result);
-  } catch (e) {
-    return res.status(500).json({ errCode: -1, message: e.message });
-  }
-});
-
-router.delete("/admin/users/:id", async (req, res) => {
-  try {
-    const result = await adminManageService.deleteUserById(
-      req.params.id,
-      req.query.lang,
-    );
-    return res.status(200).json(result);
-  } catch (e) {
-    return res.status(500).json({ errCode: -1, message: e.message });
-  }
-});
-
-router.post("/admin/doctors", async (req, res) => {
-  try {
-    const result = await adminManageService.createDoctorAccount(req.body);
-    return res.status(200).json(result);
-  } catch (e) {
-    return res.status(500).json({ errCode: -1, message: e.message });
-  }
-});
-
-router.patch("/admin/users/:id/active", async (req, res) => {
-  try {
-    const result = await adminManageService.toggleUserActiveStatus({
-      userId: req.params.id,
-      isActive: req.body?.isActive,
-    });
-    return res.status(200).json(result);
-  } catch (e) {
-    return res.status(500).json({ errCode: -1, message: e.message });
-  }
-});
-
-router.post("/admin/specialties", async (req, res) => {
-  try {
-    const result = await adminManageService.createSpecialty(
-      req.body,
-      req.query.lang,
-    );
-    return res.status(200).json(result);
-  } catch (e) {
-    return res.status(500).json({ errCode: -1, message: e.message });
-  }
-});
-
-router.get("/admin/bookings", async (req, res) => {
-  try {
-    const result = await adminManageService.getAllBookingsForAdmin(req.query);
-    return res.status(200).json(result);
-  } catch (e) {
-    return res.status(500).json({ errCode: -1, message: e.message });
-  }
-});
+router.get("/admin/users", adminManageController.handleGetAllUsers);
+router.post(
+  "/admin/users",
+  adminManageController.handleUpsertUserAndDoctorInfor,
+);
+router.delete("/admin/users/:id", adminManageController.handleDeleteUserById);
+router.post("/admin/doctors", adminManageController.handleCreateDoctorAccount);
+router.patch(
+  "/admin/users/:id/active",
+  adminManageController.handleToggleUserActiveStatus,
+);
+router.post("/admin/specialties", adminManageController.handleCreateSpecialty);
+router.get(
+  "/admin/bookings",
+  adminManageController.handleGetAllBookingsForAdmin,
+);
 
 module.exports = router;

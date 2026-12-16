@@ -1,0 +1,2 @@
+admin@bookingcare.local
+Admin@123456

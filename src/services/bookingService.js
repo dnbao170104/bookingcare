@@ -1,6 +1,7 @@
 const crypto = require("crypto");
 const { Op } = require("sequelize");
 const db = require("../models");
+const { sendConfirmationEmail } = require("./emailService");
 
 const DEFAULT_DEPOSIT_RATE = 30;
 
@@ -375,7 +376,10 @@ const createBooking = async (data = {}, lang = "vi") => {
       }
     }
 
-    const confirmUrl = `${process.env.API_URL || "http://localhost:8080/api"}/verify-booking?bookingId=${plain.id}&token=${token}`;
+    const frontendUrl = (
+      process.env.FRONTEND_URL || "http://localhost:5173"
+    ).replace(/\/+$/, "");
+    const confirmUrl = `${frontendUrl}/verify-booking?bookingId=${plain.id}&token=${token}`;
 
     sendConfirmationEmail({
       toEmail: targetEmail,

@@ -257,10 +257,48 @@ const getAllUsers = async (userId = "ALL", lang = "vi") => {
   };
 };
 
+const getDoctorDetailById = async (id, lang = "vi") => {
+  const doctorId = Number(id);
+  if (!Number.isInteger(doctorId) || doctorId <= 0) {
+    return {
+      errCode: 1,
+      message: lang === "en" ? "Invalid doctor ID" : "Mã bác sĩ không hợp lệ",
+    };
+  }
+
+  const doctor = await db.User.findOne({
+    where: { id: doctorId, roleId: "R2" },
+    attributes: { exclude: ["password"] },
+    include: db.Doctor_Infor
+      ? [
+          {
+            model: db.Doctor_Infor,
+            as: "Doctor_Infor",
+            required: false,
+          },
+        ]
+      : [],
+  });
+
+  if (!doctor) {
+    return {
+      errCode: 2,
+      message: lang === "en" ? "Doctor not found" : "Không tìm thấy bác sĩ",
+    };
+  }
+
+  return {
+    errCode: 0,
+    message: lang === "en" ? "Doctor details loaded" : "Đã tải thông tin bác sĩ",
+    data: doctor.get({ plain: true }),
+  };
+};
+
 module.exports = {
   hashPassword,
   checkUserEmail,
   handleRegister,
   handleLogin,
   getAllUsers,
+  getDoctorDetailById,
 };

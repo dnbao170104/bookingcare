@@ -2,6 +2,22 @@ const crypto = require("crypto");
 const db = require("../models");
 const { hashPassword } = require("./userService");
 
+const normalizeGender = (gender) => {
+  if (gender === true || gender === 1 || gender === "1" || gender === "M") {
+    return true;
+  }
+  if (
+    gender === false ||
+    gender === 0 ||
+    gender === "0" ||
+    gender === "false" ||
+    gender === "F"
+  ) {
+    return false;
+  }
+  return null;
+};
+
 const getAllUsers = async () => {
   const users = await db.User.findAll({
     attributes: { exclude: ["password"] },
@@ -31,6 +47,7 @@ const upsertUserAndDoctorInfor = async (data = {}, lang = "vi") => {
     password,
     firstName,
     lastName,
+    gender,
     phoneNumber,
     address,
     roleId = "R3",
@@ -47,16 +64,26 @@ const upsertUserAndDoctorInfor = async (data = {}, lang = "vi") => {
       message: lang === "en" ? "Email is required" : "Vui lòng nhập email",
     };
   }
-
   let userRecord = null;
   if (id) {
     userRecord = await db.User.findOne({ where: { id: Number(id) } });
   }
 
+  const normalizedGender = normalizeGender(gender);
   if (userRecord) {
+    if (gender !== undefined && gender !== "" && normalizedGender === null) {
+      return {
+        errCode: 1,
+        message:
+          lang === "en" ? "Invalid gender" : "Giới tính không hợp lệ",
+      };
+    }
     const updateFields = {
       firstName: firstName ?? userRecord.firstName,
       lastName: lastName ?? userRecord.lastName,
+      ...(gender !== undefined && gender !== ""
+        ? { gender: normalizedGender }
+        : {}),
       phoneNumber: phoneNumber ?? userRecord.phoneNumber,
       address: address ?? userRecord.address,
       roleId: roleId ?? userRecord.roleId,
@@ -67,6 +94,14 @@ const upsertUserAndDoctorInfor = async (data = {}, lang = "vi") => {
     }
     await userRecord.update(updateFields);
   } else {
+    if (normalizedGender === null) {
+      return {
+        errCode: 1,
+        message:
+          lang === "en" ? "Gender is required" : "Vui lòng chọn giới tính",
+      };
+    }
+
     const existed = await db.User.findOne({
       where: { email: String(email).trim() },
     });
@@ -88,6 +123,7 @@ const upsertUserAndDoctorInfor = async (data = {}, lang = "vi") => {
           : await hashPassword(crypto.randomBytes(8).toString("hex")),
       firstName: firstName || "",
       lastName: lastName || "",
+      gender: normalizedGender,
       phoneNumber: phoneNumber || "",
       address: address || "",
       roleId,
@@ -225,6 +261,7 @@ const createDoctorAccount = async (payload = {}) => {
     password,
     firstName,
     lastName,
+    gender,
     phoneNumber,
     address,
     specialtyId,
@@ -236,6 +273,10 @@ const createDoctorAccount = async (payload = {}) => {
 
   if (!email) {
     return { errCode: 1, message: "Vui lòng nhập email bác sĩ." };
+  }
+  const normalizedGender = normalizeGender(gender);
+  if (normalizedGender === null) {
+    return { errCode: 1, message: "Vui lòng chọn giới tính." };
   }
 
   const existed = await db.User.findOne({
@@ -254,6 +295,7 @@ const createDoctorAccount = async (payload = {}) => {
     ),
     firstName: firstName || "",
     lastName: lastName || "",
+    gender: normalizedGender,
     phoneNumber: phoneNumber || "",
     address: address || "",
     roleId: "R2",

@@ -60,8 +60,28 @@ const getAllUsers = async (req, res) => {
   }
 };
 
+const handleGetDoctorDetailById = async (req, res) => {
+  try {
+    const lang = req.lang || req.query.lang || "vi";
+    const result = await userService.getDoctorDetailById(req.query.id, lang);
+    const statusCode =
+      result.errCode === 0 ? 200 : result.errCode === 2 ? 404 : 400;
+    return res.status(statusCode).json(result);
+  } catch (error) {
+    console.error("Get doctor detail error:", error);
+    return res.status(500).json({
+      errCode: -1,
+      message:
+        (req.lang || req.query.lang || "vi") === "en"
+          ? "Internal server error"
+          : "Lỗi máy chủ nội bộ",
+    });
+  }
+};
+
 module.exports = {
   handleRegister,
   handleLogin,
   getAllUsers,
+  handleGetDoctorDetailById,
 };
