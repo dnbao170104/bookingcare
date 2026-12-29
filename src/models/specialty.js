@@ -15,7 +15,7 @@ module.exports = (sequelize, DataTypes) => {
   Specialty.init(
     {
       name: DataTypes.STRING,
-      image: DataTypes.TEXT,
+      image: DataTypes.TEXT("medium"),
       description: DataTypes.TEXT("long"),
     },
     {

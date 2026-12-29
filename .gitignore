@@ -4,4 +4,5 @@
 .idea/
 .env
 *.log
-.tk.txt
+tk.txt
+docs

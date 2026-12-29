@@ -29,6 +29,10 @@ module.exports = (sequelize, DataTypes) => {
         type: DataTypes.DECIMAL(12, 2),
         defaultValue: 0,
       },
+      totalAmount: {
+        type: DataTypes.FLOAT,
+        allowNull: false,
+      },
       commissionRate: {
         type: DataTypes.DECIMAL(5, 2),
         defaultValue: 30.0,
@@ -40,6 +44,14 @@ module.exports = (sequelize, DataTypes) => {
       commissionAmount: {
         type: DataTypes.DECIMAL(12, 2),
         defaultValue: 0,
+      },
+      platformFee: {
+        type: DataTypes.FLOAT,
+        allowNull: false,
+      },
+      doctorAmount: {
+        type: DataTypes.FLOAT,
+        allowNull: false,
       },
       status: {
         type: DataTypes.STRING,

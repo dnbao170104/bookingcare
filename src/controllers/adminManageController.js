@@ -66,6 +66,102 @@ const handleCreateSpecialty = async (req, res) => {
   }
 };
 
+const handleUpsertSpecialty = async (req, res) => {
+  try {
+    const result = await adminManageService.upsertSpecialty(
+      req.body,
+      req.query.lang,
+    );
+    return res.status(result.errCode === 0 ? 200 : 400).json(result);
+  } catch (error) {
+    console.error("Save specialty error:", error);
+    return res.status(500).json({ errCode: -1, message: "Không thể lưu chuyên khoa" });
+  }
+};
+
+const handleDeleteSpecialty = async (req, res) => {
+  try {
+    const result = await adminManageService.deleteSpecialty(
+      req.params.id,
+      req.query.lang,
+    );
+    return res.status(result.errCode === 0 ? 200 : 400).json(result);
+  } catch (error) {
+    console.error("Delete specialty error:", error);
+    return res.status(500).json({ errCode: -1, message: "Không thể xóa chuyên khoa" });
+  }
+};
+
+const handleUpsertClinic = async (req, res) => {
+  try {
+    const result = await adminManageService.upsertClinic(
+      req.body,
+      req.query.lang,
+    );
+    return res.status(result.errCode === 0 ? 200 : 400).json(result);
+  } catch (error) {
+    console.error("Save clinic error:", error);
+    return res.status(500).json({ errCode: -1, message: "Không thể lưu cơ sở y tế" });
+  }
+};
+
+const handleDeleteClinic = async (req, res) => {
+  try {
+    const result = await adminManageService.deleteClinic(
+      req.params.id,
+      req.query.lang,
+    );
+    return res.status(result.errCode === 0 ? 200 : 400).json(result);
+  } catch (error) {
+    console.error("Delete clinic error:", error);
+    return res.status(500).json({ errCode: -1, message: "Không thể xóa cơ sở y tế" });
+  }
+};
+
+const handleGetDashboardMetrics = async (req, res) => {
+  try {
+    const result = await adminManageService.getDashboardMetrics();
+    return res.status(200).json(result);
+  } catch (error) {
+    console.error("Get admin dashboard metrics error:", error);
+    return res.status(500).json({ errCode: -1, message: "Không thể tải thống kê" });
+  }
+};
+
+const handleGetAdminSchedules = async (req, res) => {
+  try {
+    const result = await adminManageService.getAdminSchedules(req.query);
+    return res.status(200).json(result);
+  } catch (error) {
+    console.error("Get admin schedules error:", error);
+    return res.status(500).json({ errCode: -1, message: "Không thể tải lịch làm việc" });
+  }
+};
+
+const handleGetAdminInvoices = async (req, res) => {
+  try {
+    const result = await adminManageService.getAdminInvoices(req.query);
+    return res.status(200).json(result);
+  } catch (error) {
+    console.error("Get admin invoices error:", error);
+    return res.status(500).json({ errCode: -1, message: "Không thể tải hóa đơn" });
+  }
+};
+
+const handleUpdateInvoicePaymentStatus = async (req, res) => {
+  try {
+    const result = await adminManageService.updateInvoicePaymentStatus(
+      req.params.id,
+      req.body,
+      req.query.lang,
+    );
+    return res.status(result.errCode === 0 ? 200 : result.errCode === 2 ? 404 : 400).json(result);
+  } catch (error) {
+    console.error("Update invoice payment status error:", error);
+    return res.status(500).json({ errCode: -1, message: "Không thể cập nhật thanh toán" });
+  }
+};
+
 const handleGetAllBookingsForAdmin = async (req, res) => {
   try {
     const result = await adminManageService.getAllBookingsForAdmin(req.query);
@@ -82,5 +178,13 @@ module.exports = {
   handleCreateDoctorAccount,
   handleToggleUserActiveStatus,
   handleCreateSpecialty,
+  handleUpsertSpecialty,
+  handleDeleteSpecialty,
+  handleUpsertClinic,
+  handleDeleteClinic,
+  handleGetDashboardMetrics,
+  handleGetAdminSchedules,
+  handleGetAdminInvoices,
+  handleUpdateInvoicePaymentStatus,
   handleGetAllBookingsForAdmin,
 };

@@ -150,7 +150,7 @@ const getScheduleByDate = async (doctorId, date, lang = "vi") => {
 // Cập nhật trạng thái Booking (VD: S3 hoàn tất khám, S4 hủy lịch) + xử lý tiền cọc 30%
 const updateBookingStatus = async (payload, lang = "vi") => {
   const { bookingId, statusId, depositAction } = payload;
-  // depositAction tùy chọn: "REFUNDED" | "FORFEITED" (khi hủy hoặc vắng mặt)
+  // REFUNDED must only be set after an actual refund has been processed.
 
   if (!bookingId || !statusId) {
     return {
@@ -158,34 +158,113 @@ const updateBookingStatus = async (payload, lang = "vi") => {
       message: getMsg("invalidStatus", lang),
     };
   }
-
-  const booking = await db.Booking.findOne({ where: { id: bookingId } });
-  if (!booking) {
+  const normalizedStatusId = String(statusId).trim();
+  if (!["S2", "S4"].includes(normalizedStatusId)) {
     return {
-      errCode: 2,
-      message: getMsg("bookingNotFound", lang),
+      errCode: 1,
+      message:
+        lang === "en"
+          ? "Use the clinical completion endpoint for S3; other status changes are not allowed here."
+          : "Dùng API hoàn tất khám để chuyển S3; trạng thái khác không được hỗ trợ ở đây.",
     };
   }
 
-  const updateData = { statusId: String(statusId).trim() };
+  const transaction = await db.sequelize.transaction();
+  try {
+    const booking = await db.Booking.findByPk(Number(bookingId), {
+      transaction,
+      lock: transaction.LOCK.UPDATE,
+    });
+    if (!booking) {
+      await transaction.rollback();
+      return {
+        errCode: 2,
+        message: getMsg("bookingNotFound", lang),
+      };
+    }
 
-  if (
-    depositAction &&
-    ["UNPAID", "PAID", "REFUNDED", "FORFEITED"].includes(depositAction)
-  ) {
-    updateData.depositStatus = depositAction;
-  } else if (statusId === "S4" && booking.depositStatus === "PAID") {
-    // Mặc định hủy lịch khi đã cọc -> chuyển sang REFUNDED nếu không chỉ định FORFEITED
-    updateData.depositStatus = "REFUNDED";
+    const isAllowedTransition =
+      (normalizedStatusId === "S2" && ["S1", "S2"].includes(booking.statusId)) ||
+      (normalizedStatusId === "S4" && ["S1", "S2", "S4"].includes(booking.statusId));
+    if (!isAllowedTransition) {
+      await transaction.rollback();
+      return {
+        errCode: 3,
+        message:
+          lang === "en"
+            ? "This appointment cannot transition to the requested status"
+            : "Không thể chuyển lịch hẹn sang trạng thái đã chọn",
+      };
+    }
+
+    const updateData = { statusId: normalizedStatusId };
+    if (
+      depositAction &&
+      ["UNPAID", "PAID", "REFUND_PENDING", "REFUNDED", "FORFEITED"].includes(
+        depositAction,
+      )
+    ) {
+      updateData.depositStatus = depositAction;
+    } else if (normalizedStatusId === "S4" && booking.depositStatus === "PAID") {
+      updateData.depositStatus = "REFUND_PENDING";
+    }
+    if (
+      normalizedStatusId === "S4" &&
+      updateData.depositStatus === "REFUND_PENDING" &&
+      db.Invoice
+    ) {
+      const invoice = await db.Invoice.findOne({
+        where: { bookingId: booking.id },
+        transaction,
+        lock: transaction.LOCK.UPDATE,
+      });
+      if (invoice) {
+        await invoice.update(
+          { paymentStatusKey: "REFUND_PENDING" },
+          { transaction },
+        );
+      }
+    }
+
+    const previousStatus = booking.statusId;
+    await booking.update(updateData, { transaction });
+    if (
+      normalizedStatusId === "S4" &&
+      previousStatus !== "S4" &&
+      db.Schedule
+    ) {
+        const slot = await db.Schedule.findOne({
+          where: {
+            doctorId: booking.doctorId,
+            date: booking.date,
+            timeType: booking.timeType,
+          },
+          transaction,
+          lock: transaction.LOCK.UPDATE,
+        });
+        if (slot) {
+          await slot.update(
+            {
+              currentNumber: Math.max(
+                0,
+                (Number(slot.currentNumber) || 0) - 1,
+              ),
+            },
+            { transaction },
+          );
+        }
+      }
+    await transaction.commit();
+
+    return {
+      errCode: 0,
+      message: getMsg("updateStatusSuccess", lang),
+      data: booking.get({ plain: true }),
+    };
+  } catch (error) {
+    if (!transaction.finished) await transaction.rollback();
+    throw error;
   }
-
-  await booking.update(updateData);
-
-  return {
-    errCode: 0,
-    message: getMsg("updateStatusSuccess", lang),
-    data: booking.get({ plain: true }),
-  };
 };
 
 module.exports = {

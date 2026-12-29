@@ -7,7 +7,11 @@ const resolveLang = (req) =>
 const handleCreateBooking = async (req, res) => {
   try {
     const lang = resolveLang(req);
-    const result = await bookingService.createBooking(req.body, lang);
+    const payload = {
+      ...req.body,
+      patientId: req.authUser?.roleId === "R3" ? req.authUser.id : null,
+    };
+    const result = await bookingService.createBooking(payload, lang);
     const statusCode = result.errCode === 0 ? 201 : 400;
     return res.status(statusCode).json(result);
   } catch (error) {
@@ -47,9 +51,14 @@ const handleGetBookingDetail = async (req, res) => {
   try {
     const lang = resolveLang(req);
     const { id } = req.query;
-    const result = await bookingService.getBookingDetail(id, lang);
+    const result = await bookingService.getBookingDetail(
+      id,
+      lang,
+      req.authUser,
+      req.query.token,
+    );
     const statusCode =
-      result.errCode === 0 ? 200 : result.errCode === 2 ? 404 : 400;
+      result.errCode === 0 ? 200 : result.errCode === 2 ? 404 : result.errCode === 3 ? 403 : 400;
     return res.status(statusCode).json(result);
   } catch (error) {
     console.error("Get booking detail error:", error);
@@ -66,10 +75,15 @@ const handleGetBookingDetail = async (req, res) => {
 const handleCancelBooking = async (req, res) => {
   try {
     const lang = resolveLang(req);
-    const { id } = req.body;
-    const result = await bookingService.cancelBooking(id, lang);
+    const { id, token } = req.body;
+    const result = await bookingService.cancelBooking(
+      id,
+      lang,
+      req.authUser,
+      token,
+    );
     const statusCode =
-      result.errCode === 0 ? 200 : result.errCode === 2 ? 404 : 400;
+      result.errCode === 0 ? 200 : result.errCode === 2 ? 404 : result.errCode === 3 ? 403 : 400;
     return res.status(statusCode).json(result);
   } catch (error) {
     console.error("Cancel booking error:", error);
@@ -101,10 +115,31 @@ const handleConfirmDeposit = async (req, res) => {
   }
 };
 
+const handleRescheduleBooking = async (req, res) => {
+  try {
+    const result = await bookingService.rescheduleBooking(
+      req.params.id,
+      req.body,
+      resolveLang(req),
+      req.authUser,
+    );
+    const statusCode =
+      result.errCode === 0 ? 200 : result.errCode === 2 ? 404 : result.errCode === 3 ? 403 : 400;
+    return res.status(statusCode).json(result);
+  } catch (error) {
+    console.error("Reschedule booking error:", error);
+    return res.status(500).json({
+      errCode: -1,
+      message: "Không thể dời lịch hẹn",
+    });
+  }
+};
+
 module.exports = {
   handleCreateBooking,
   handleVerifyBooking,
   handleGetBookingDetail,
   handleCancelBooking,
   handleConfirmDeposit,
+  handleRescheduleBooking,
 };

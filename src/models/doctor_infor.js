@@ -19,6 +19,12 @@ module.exports = (sequelize, DataTypes) => {
           as: "specialtyData",
         });
       }
+      if (models.Clinic) {
+        Doctor_Infor.belongsTo(models.Clinic, {
+          foreignKey: "clinicId",
+          as: "clinicData",
+        });
+      }
     }
   }
 

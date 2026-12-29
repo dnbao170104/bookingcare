@@ -1,6 +1,7 @@
 const crypto = require("crypto");
 const db = require("../models");
 const { hashPassword } = require("./userService");
+const { isValidImageValue } = require("../utils/imageValue");
 
 const normalizeGender = (gender) => {
   if (gender === true || gender === 1 || gender === "1" || gender === "M") {
@@ -50,12 +51,14 @@ const upsertUserAndDoctorInfor = async (data = {}, lang = "vi") => {
     gender,
     phoneNumber,
     address,
-    roleId = "R3",
+    roleId: requestedRoleId,
     specialtyId,
+    clinicId,
     nameClinic,
     addressClinic,
     consultationFee,
     depositRate,
+    image,
   } = data;
 
   if (!email && !id) {
@@ -64,9 +67,26 @@ const upsertUserAndDoctorInfor = async (data = {}, lang = "vi") => {
       message: lang === "en" ? "Email is required" : "Vui lòng nhập email",
     };
   }
+  if (!isValidImageValue(image)) {
+    return {
+      errCode: 1,
+      message: lang === "en" ? "Invalid image" : "Ảnh không hợp lệ",
+    };
+  }
   let userRecord = null;
   if (id) {
     userRecord = await db.User.findOne({ where: { id: Number(id) } });
+  }
+  const roleId = requestedRoleId || userRecord?.roleId || "R3";
+  let selectedClinic = null;
+  if (roleId === "R2" && clinicId !== undefined && clinicId !== null && clinicId !== "") {
+    selectedClinic = await db.Clinic.findByPk(Number(clinicId));
+    if (!selectedClinic) {
+      return {
+        errCode: 4,
+        message: lang === "en" ? "Clinic not found" : "Không tìm thấy cơ sở y tế",
+      };
+    }
   }
 
   const normalizedGender = normalizeGender(gender);
@@ -87,6 +107,7 @@ const upsertUserAndDoctorInfor = async (data = {}, lang = "vi") => {
       phoneNumber: phoneNumber ?? userRecord.phoneNumber,
       address: address ?? userRecord.address,
       roleId: roleId ?? userRecord.roleId,
+      ...(image !== undefined ? { image: image || null } : {}),
     };
     if (email) updateFields.email = String(email).trim();
     if (password && String(password).trim()) {
@@ -127,6 +148,7 @@ const upsertUserAndDoctorInfor = async (data = {}, lang = "vi") => {
       phoneNumber: phoneNumber || "",
       address: address || "",
       roleId,
+      image: image || null,
     });
   }
 
@@ -139,9 +161,16 @@ const upsertUserAndDoctorInfor = async (data = {}, lang = "vi") => {
         : {}),
       ...(nameClinic !== undefined
         ? { nameClinic: String(nameClinic).trim() }
+        : selectedClinic
+          ? { nameClinic: selectedClinic.name }
         : {}),
       ...(addressClinic !== undefined
         ? { addressClinic: String(addressClinic).trim() }
+        : selectedClinic
+          ? { addressClinic: selectedClinic.address }
+        : {}),
+      ...(clinicId !== undefined
+        ? { clinicId: selectedClinic ? selectedClinic.id : null }
         : {}),
       ...(consultationFee !== undefined && consultationFee !== ""
         ? { consultationFee: Number(consultationFee) || 0 }
@@ -214,18 +243,303 @@ const createSpecialty = async (data = {}, lang = "vi") => {
           : "Vui lòng nhập tên chuyên khoa",
     };
   }
-
+  if (!isValidImageValue(data.image)) {
+    return {
+      errCode: 1,
+      message: lang === "en" ? "Invalid image" : "Ảnh chuyên khoa không hợp lệ",
+    };
+  }
   const created = await db.Specialty.create({
     name,
     description: data.description ? String(data.description).trim() : "",
     descriptionHTML: data.descriptionHTML || "",
-    image: data.image || "",
+    image: data.image || null,
   });
 
   return {
     errCode: 0,
     message: lang === "en" ? "Created specialty" : "Tạo chuyên khoa thành công",
     data: created.get({ plain: true }),
+  };
+};
+
+const upsertSpecialty = async (data = {}, lang = "vi") => {
+  if (!data.id) return createSpecialty(data, lang);
+  const specialty = await db.Specialty.findByPk(Number(data.id));
+  if (!specialty) {
+    return {
+      errCode: 2,
+      message: lang === "en" ? "Specialty not found" : "Không tìm thấy chuyên khoa",
+    };
+  }
+  const name = String(data.name || "").trim();
+  if (!name) {
+    return {
+      errCode: 1,
+      message: lang === "en" ? "Specialty name is required" : "Vui lòng nhập tên chuyên khoa",
+    };
+  }
+  if (!isValidImageValue(data.image)) {
+    return {
+      errCode: 1,
+      message: lang === "en" ? "Invalid image" : "Ảnh chuyên khoa không hợp lệ",
+    };
+  }
+  await specialty.update({
+    name,
+    description: data.description ? String(data.description).trim() : "",
+    ...(data.image !== undefined ? { image: data.image || null } : {}),
+  });
+  return {
+    errCode: 0,
+    message: lang === "en" ? "Specialty updated" : "Cập nhật chuyên khoa thành công",
+    data: specialty.get({ plain: true }),
+  };
+};
+
+const deleteSpecialty = async (id, lang = "vi") => {
+  const specialty = await db.Specialty.findByPk(Number(id));
+  if (!specialty) {
+    return {
+      errCode: 2,
+      message: lang === "en" ? "Specialty not found" : "Không tìm thấy chuyên khoa",
+    };
+  }
+  if (await db.Doctor_Infor.count({ where: { specialtyId: specialty.id } })) {
+    return {
+      errCode: 3,
+      message:
+        lang === "en"
+          ? "This specialty is assigned to doctors and cannot be deleted"
+          : "Chuyên khoa đang được phân cho bác sĩ nên không thể xóa",
+    };
+  }
+  await specialty.destroy();
+  return {
+    errCode: 0,
+    message: lang === "en" ? "Specialty deleted" : "Đã xóa chuyên khoa",
+  };
+};
+
+const upsertClinic = async (data = {}, lang = "vi") => {
+  const name = String(data.name || "").trim();
+  const address = String(data.address || "").trim();
+  if (!name || !address) {
+    return {
+      errCode: 1,
+      message:
+        lang === "en"
+          ? "Clinic name and address are required"
+          : "Vui lòng nhập tên và địa chỉ cơ sở y tế",
+    };
+  }
+  if (!isValidImageValue(data.image)) {
+    return {
+      errCode: 1,
+      message: lang === "en" ? "Invalid image" : "Ảnh cơ sở y tế không hợp lệ",
+    };
+  }
+  const values = {
+    name,
+    address,
+    description: String(data.description || "").trim(),
+    ...(data.image !== undefined
+      ? { image: data.image ? String(data.image) : null }
+      : {}),
+  };
+  let clinic;
+  if (data.id) {
+    clinic = await db.Clinic.findByPk(Number(data.id));
+    if (!clinic) {
+      return {
+        errCode: 2,
+        message: lang === "en" ? "Clinic not found" : "Không tìm thấy cơ sở y tế",
+      };
+    }
+    await clinic.update(values);
+  } else {
+    clinic = await db.Clinic.create(values);
+  }
+  return {
+    errCode: 0,
+    message: lang === "en" ? "Clinic saved" : "Đã lưu cơ sở y tế",
+    data: clinic.get({ plain: true }),
+  };
+};
+
+const deleteClinic = async (id, lang = "vi") => {
+  const clinic = await db.Clinic.findByPk(Number(id));
+  if (!clinic) {
+    return {
+      errCode: 2,
+      message: lang === "en" ? "Clinic not found" : "Không tìm thấy cơ sở y tế",
+    };
+  }
+  if (await db.Doctor_Infor.count({ where: { clinicId: clinic.id } })) {
+    return {
+      errCode: 3,
+      message:
+        lang === "en"
+          ? "This clinic is assigned to doctors and cannot be deleted"
+          : "Cơ sở y tế đang có bác sĩ nên không thể xóa",
+    };
+  }
+  await clinic.destroy();
+  return {
+    errCode: 0,
+    message: lang === "en" ? "Clinic deleted" : "Đã xóa cơ sở y tế",
+  };
+};
+
+const getDashboardMetrics = async () => {
+  const [
+    users,
+    doctors,
+    clinics,
+    specialties,
+    bookings,
+    schedules,
+    invoices,
+    commissions,
+  ] = await Promise.all([
+    db.User.count(),
+    db.User.count({ where: { roleId: "R2" } }),
+    db.Clinic.count(),
+    db.Specialty.count(),
+    db.Booking.findAll({ attributes: ["statusId"], raw: true }),
+    db.Schedule.count(),
+    db.Invoice.findAll({
+      attributes: ["totalAmount", "paymentStatusKey"],
+      raw: true,
+    }),
+    db.Commission.findAll({
+      attributes: ["commissionAmount", "status"],
+      raw: true,
+    }),
+  ]);
+  const statusCounts = bookings.reduce((counts, booking) => {
+    counts[booking.statusId] = (counts[booking.statusId] || 0) + 1;
+    return counts;
+  }, {});
+  const paidRevenue = invoices
+    .filter((invoice) => invoice.paymentStatusKey === "PAID")
+    .reduce((sum, invoice) => sum + (Number(invoice.totalAmount) || 0), 0);
+  const commissionTotal = commissions.reduce(
+    (sum, commission) => sum + (Number(commission.commissionAmount) || 0),
+    0,
+  );
+  const cancelledBookings = statusCounts.S4 || 0;
+  return {
+    errCode: 0,
+    data: {
+      users,
+      doctors,
+      clinics,
+      specialties,
+      bookings: bookings.length,
+      schedules,
+      completedBookings: statusCounts.S3 || 0,
+      cancelledBookings,
+      cancellationRate: bookings.length
+        ? Number(((cancelledBookings / bookings.length) * 100).toFixed(1))
+        : 0,
+      noShowBookings: null,
+      paidRevenue,
+      commissionTotal,
+      pendingCommissions: commissions
+        .filter((commission) => commission.status === "PENDING")
+        .reduce(
+          (sum, commission) =>
+            sum + (Number(commission.commissionAmount) || 0),
+          0,
+        ),
+    },
+  };
+};
+
+const getAdminSchedules = async (query = {}) => {
+  const where = {};
+  if (query.date) where.date = String(query.date).trim();
+  if (query.doctorId) where.doctorId = Number(query.doctorId);
+  const rows = await db.Schedule.findAll({
+    where,
+    include: [
+      {
+        model: db.User,
+        as: "doctorData",
+        attributes: ["id", "firstName", "lastName"],
+        required: false,
+      },
+      {
+        model: db.Allcode,
+        as: "timeTypeData",
+        attributes: ["key", "valueVi", "valueEn"],
+        required: false,
+      },
+    ],
+    order: [
+      ["date", "ASC"],
+      ["timeType", "ASC"],
+    ],
+    limit: 500,
+  });
+  return {
+    errCode: 0,
+    data: rows.map((row) => row.get({ plain: true })),
+  };
+};
+
+const getAdminInvoices = async (query = {}) => {
+  const where = {};
+  if (query.paymentStatusKey && query.paymentStatusKey !== "ALL") {
+    where.paymentStatusKey = String(query.paymentStatusKey);
+  }
+  const rows = await db.Invoice.findAll({
+    where,
+    order: [["id", "DESC"]],
+    limit: 500,
+    raw: true,
+  });
+  return { errCode: 0, data: rows };
+};
+
+const updateInvoicePaymentStatus = async (invoiceId, payload = {}, lang = "vi") => {
+  const allowedStatuses = [
+    "PENDING",
+    "PARTIAL",
+    "PAID",
+    "REFUND_PENDING",
+    "REFUNDED",
+  ];
+  const paymentStatusKey = String(payload.paymentStatusKey || "").trim();
+  if (!allowedStatuses.includes(paymentStatusKey)) {
+    return {
+      errCode: 1,
+      message: lang === "en" ? "Invalid payment status" : "Trạng thái thanh toán không hợp lệ",
+    };
+  }
+  const invoice = await db.Invoice.findByPk(Number(invoiceId));
+  if (!invoice) {
+    return {
+      errCode: 2,
+      message: lang === "en" ? "Invoice not found" : "Không tìm thấy hóa đơn",
+    };
+  }
+  const transactionId =
+    payload.transactionId === undefined
+      ? invoice.transactionId
+      : String(payload.transactionId || "").trim() || null;
+  if (transactionId && transactionId.length > 255) {
+    return {
+      errCode: 1,
+      message: lang === "en" ? "Transaction reference is too long" : "Mã giao dịch quá dài",
+    };
+  }
+  await invoice.update({ paymentStatusKey, transactionId });
+  return {
+    errCode: 0,
+    message: lang === "en" ? "Invoice payment status updated" : "Đã cập nhật trạng thái thanh toán",
+    data: invoice.get({ plain: true }),
   };
 };
 
@@ -265,18 +579,30 @@ const createDoctorAccount = async (payload = {}) => {
     phoneNumber,
     address,
     specialtyId,
+    clinicId,
     nameClinic,
     addressClinic,
     consultationFee,
     depositRate,
+    image,
   } = payload;
 
   if (!email) {
     return { errCode: 1, message: "Vui lòng nhập email bác sĩ." };
   }
+  if (!isValidImageValue(image)) {
+    return { errCode: 1, message: "Ảnh đại diện không hợp lệ." };
+  }
   const normalizedGender = normalizeGender(gender);
   if (normalizedGender === null) {
     return { errCode: 1, message: "Vui lòng chọn giới tính." };
+  }
+  const clinic =
+    clinicId !== undefined && clinicId !== null && clinicId !== ""
+      ? await db.Clinic.findByPk(Number(clinicId))
+      : null;
+  if (clinicId && !clinic) {
+    return { errCode: 3, message: "Không tìm thấy cơ sở y tế." };
   }
 
   const existed = await db.User.findOne({
@@ -300,14 +626,16 @@ const createDoctorAccount = async (payload = {}) => {
     address: address || "",
     roleId: "R2",
     isActive: true,
+    image: image || null,
   });
 
   if (db.Doctor_Infor) {
     await db.Doctor_Infor.create({
       doctorId: doctorUser.id,
       specialtyId: specialtyId ? Number(specialtyId) : null,
-      nameClinic: nameClinic || "",
-      addressClinic: addressClinic || "",
+      clinicId: clinic?.id || null,
+      nameClinic: nameClinic || clinic?.name || "",
+      addressClinic: addressClinic || clinic?.address || "",
       consultationFee: Number(consultationFee) || 500000,
       depositRate: Number(depositRate) || 30,
     });
@@ -351,5 +679,13 @@ module.exports = {
   createDoctorAccount,
   toggleUserActiveStatus,
   createSpecialty,
+  upsertSpecialty,
+  deleteSpecialty,
+  upsertClinic,
+  deleteClinic,
+  getDashboardMetrics,
+  getAdminSchedules,
+  getAdminInvoices,
+  updateInvoicePaymentStatus,
   getAllBookingsForAdmin,
 };

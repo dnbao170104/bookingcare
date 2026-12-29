@@ -61,14 +61,22 @@ const authorizeRole = (roleId) => (req, res, next) => {
     return res.status(401).json({ errCode: 401, message: "Unauthorized" });
   }
 
-  if (req.authUser.roleId !== roleId) {
+  const allowedRoles = Array.isArray(roleId) ? roleId : [roleId];
+  if (!allowedRoles.includes(req.authUser.roleId)) {
     return res.status(403).json({ errCode: 403, message: "Forbidden" });
   }
 
   return next();
 };
 
+const optionalAuthenticateToken = (req, res, next) => {
+  const authorization = req.get("authorization") || "";
+  if (!authorization.trim()) return next();
+  return authenticateToken(req, res, next);
+};
+
 module.exports = {
   authenticateToken,
   authorizeRole,
+  optionalAuthenticateToken,
 };

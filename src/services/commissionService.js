@@ -12,8 +12,12 @@ const MESSAGES = {
     en: "Booking not found",
   },
   notConfirmedBooking: {
-    vi: "Chỉ có thể hoàn tất khám cho lịch hẹn đã được xác nhận (S2)",
-    en: "Only confirmed bookings (S2) can be marked as completed (S3)",
+    vi: "Chỉ có thể hoàn tất lịch hẹn đã xác nhận (S2)",
+    en: "Only confirmed bookings (S2) can be completed",
+  },
+  invalidCommissionRate: {
+    vi: "Tỷ lệ hoa hồng phải lớn hơn 0 và nhỏ hơn 100",
+    en: "Commission rate must be greater than 0 and less than 100",
   },
   completeSuccess: {
     vi: "Hoàn tất khám và ghi nhận hoa hồng thành công",
@@ -25,152 +29,157 @@ const MESSAGES = {
   },
 };
 
-const getMsg = (key, lang = "vi") => {
-  const safeLang = lang === "en" ? "en" : "vi";
-  return MESSAGES[key]?.[safeLang] || MESSAGES[key]?.vi || "";
+const getMsg = (key, lang = "vi") =>
+  MESSAGES[key]?.[lang === "en" ? "en" : "vi"] || MESSAGES[key]?.vi || "";
+
+const getCommissionRate = (inputRate, lang) => {
+  if (inputRate === undefined || inputRate === null || inputRate === "") {
+    return DEFAULT_COMMISSION_RATE;
+  }
+  const rate = Number(inputRate);
+  if (!Number.isFinite(rate) || rate <= 0 || rate >= 100) {
+    return null;
+  }
+  return rate;
 };
 
-const completeBookingAndCreateCommission = async (payload, lang = "vi") => {
-  const { bookingId, commissionRate: inputRate } = payload || {};
-
-  if (!bookingId) {
+const createCompletionFinance = async (booking, transaction, inputRate, lang) => {
+  const rate = getCommissionRate(inputRate, lang);
+  if (rate === null) {
     return {
-      errCode: 1,
-      message: getMsg("missingBookingId", lang),
+      errCode: 4,
+      message: getMsg("invalidCommissionRate", lang),
     };
   }
 
+  const baseAmount = Number(booking.consultationFee) || 0;
+  const commissionAmount = Math.round((baseAmount * rate) / 100);
+  const invoiceModel = db.Invoice;
+  const commissionModel = db.Commission;
+  const [invoice] = await invoiceModel.findOrCreate({
+    where: { bookingId: booking.id },
+    defaults: {
+      bookingId: booking.id,
+      totalAmount: baseAmount,
+      paymentMethodKey: booking.paymentMethod || "PAY_AT_CLINIC",
+      paymentStatusKey: "PENDING",
+      transactionId: booking.paymentRef || null,
+    },
+    transaction,
+  });
+
+  const [commission] = await commissionModel.findOrCreate({
+    where: { bookingId: booking.id },
+    defaults: {
+      bookingId: booking.id,
+      doctorId: booking.doctorId,
+      invoiceId: invoice.id,
+      baseAmount,
+      totalAmount: baseAmount,
+      commissionRate: rate,
+      commissionAmount,
+      platformFee: commissionAmount,
+      doctorAmount: Math.max(0, baseAmount - commissionAmount),
+      status: "PENDING",
+    },
+    transaction,
+  });
+
+  if (commission.invoiceId !== invoice.id) {
+    await commission.update({ invoiceId: invoice.id }, { transaction });
+  }
+
+  return { errCode: 0, invoice, commission, baseAmount, rate };
+};
+
+const completeBookingAndCreateCommission = async (
+  payload = {},
+  lang = "vi",
+) => {
+  const bookingId = Number(payload.bookingId);
+  if (!Number.isInteger(bookingId) || bookingId < 1) {
+    return { errCode: 1, message: getMsg("missingBookingId", lang) };
+  }
+
   const transaction = await db.sequelize.transaction();
-
   try {
-    const invoiceModel = db.Invoice || db.invoices;
-    const commissionModel = db.Commission || db.Commissions || db.commissions;
-
-    const booking = await db.Booking.findOne({
-      where: { id: Number(bookingId) },
+    const booking = await db.Booking.findByPk(bookingId, {
       transaction,
+      lock: transaction.LOCK.UPDATE,
     });
-
     if (!booking) {
       await transaction.rollback();
-      return {
-        errCode: 2,
-        message: getMsg("bookingNotFound", lang),
-      };
+      return { errCode: 2, message: getMsg("bookingNotFound", lang) };
     }
 
     if (booking.statusId !== "S2" && booking.statusId !== "S3") {
       await transaction.rollback();
-      return {
-        errCode: 3,
-        message: getMsg("notConfirmedBooking", lang),
-      };
+      return { errCode: 3, message: getMsg("notConfirmedBooking", lang) };
     }
 
-    const baseAmount = Number(booking.consultationFee) || 0;
-    const rate =
-      Number(inputRate) > 0
-        ? Number(inputRate)
-        : Number(booking.depositRate) > 0
-          ? Number(booking.depositRate)
-          : DEFAULT_COMMISSION_RATE;
-    const commissionAmount = Math.round((baseAmount * rate) / 100);
-
-    // 1. Tạo hoặc lấy hóa đơn trước (đúng các cột bảng invoices)
-    const [invoice] = await invoiceModel.findOrCreate({
-      where: { bookingId: booking.id },
-      defaults: {
-        bookingId: booking.id,
-        totalAmount: baseAmount,
-        paymentMethodKey:
-          booking.paymentMethod || booking.paymentMethodKey || "CASH",
-        paymentStatusKey: "PAID",
-        transactionId: booking.paymentRef || booking.transactionId || null,
-      },
+    const finance = await createCompletionFinance(
+      booking,
       transaction,
-    });
-
-    // 2. Tạo hoặc lấy hoa hồng và gắn invoiceId vừa tạo
-    const [commission] = await commissionModel.findOrCreate({
-      where: { bookingId: booking.id },
-      defaults: {
-        bookingId: booking.id,
-        doctorId: booking.doctorId,
-        invoiceId: invoice.id,
-        baseAmount,
-        commissionRate: rate,
-        commissionAmount,
-        status: "CONFIRMED",
-      },
-      transaction,
-    });
-
-    if (!commission.invoiceId && invoice?.id) {
-      await commission.update({ invoiceId: invoice.id }, { transaction });
+      payload.commissionRate,
+      lang,
+    );
+    if (finance.errCode) {
+      await transaction.rollback();
+      return finance;
     }
 
     if (booking.statusId !== "S3") {
       await booking.update({ statusId: "S3" }, { transaction });
     }
-
     await transaction.commit();
 
-    const plainInvoice = invoice.get({ plain: true });
-    const plainCommission = commission.get({ plain: true });
-    const totalCommissionAmount = Number(plainCommission.commissionAmount) || 0;
-    const remainingAmountAtClinic = Math.max(
-      0,
-      baseAmount - totalCommissionAmount,
-    );
-
+    const commission = finance.commission.get({ plain: true });
     return {
       errCode: 0,
       message: getMsg("completeSuccess", lang),
       lang: lang === "en" ? "en" : "vi",
       data: {
         booking: booking.get({ plain: true }),
-        invoice: plainInvoice,
-        commission: plainCommission,
+        invoice: finance.invoice.get({ plain: true }),
+        commission,
         summary: {
-          baseAmount,
-          commissionRate: rate,
-          commissionAmount: totalCommissionAmount,
-          remainingAmountAtClinic,
+          baseAmount: finance.baseAmount,
+          commissionRate: finance.rate,
+          commissionAmount: Number(commission.commissionAmount) || 0,
+          remainingAmountAtClinic: Math.max(
+            0,
+            finance.baseAmount - (Number(commission.commissionAmount) || 0),
+          ),
         },
       },
     };
   } catch (error) {
-    await transaction.rollback();
+    if (!transaction.finished) await transaction.rollback();
     throw error;
   }
 };
 
 const getCommissionsByDoctor = async (doctorId, lang = "vi") => {
   const where = doctorId ? { doctorId: Number(doctorId) } : {};
-
   const rows = await db.Commission.findAll({
     where,
     order: [["id", "DESC"]],
     raw: true,
   });
-
   const totalCommission = rows.reduce(
     (sum, item) => sum + (Number(item.commissionAmount) || 0),
     0,
   );
-
   return {
     errCode: 0,
     message: getMsg("getListSuccess", lang),
     lang: lang === "en" ? "en" : "vi",
-    data: {
-      items: rows,
-      totalCommission,
-    },
+    data: { items: rows, totalCommission },
   };
 };
 
 module.exports = {
   completeBookingAndCreateCommission,
+  createCompletionFinance,
   getCommissionsByDoctor,
 };

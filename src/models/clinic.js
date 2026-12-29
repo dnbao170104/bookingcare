@@ -17,7 +17,7 @@ module.exports = (sequelize, DataTypes) => {
     {
       name: DataTypes.STRING,
       address: DataTypes.STRING,
-      image: DataTypes.TEXT,
+      image: DataTypes.TEXT("medium"),
       description: DataTypes.TEXT("long"),
     },
     {

@@ -68,6 +68,17 @@ const getMsg = (key, lang = "vi") => {
   return MESSAGES[key]?.[safeLang] || MESSAGES[key]?.vi || "";
 };
 
+const canManageBooking = (booking, actor, token) => {
+  if (actor?.roleId === "R1") return true;
+  if (
+    actor?.roleId === "R3" &&
+    Number(actor.id) === Number(booking.patientId)
+  ) {
+    return true;
+  }
+  return Boolean(token && booking.token && String(token) === booking.token);
+};
+
 const calcThirtyPercent = (consultationFee, rate = DEFAULT_DEPOSIT_RATE) => {
   const fee = Number(consultationFee) || 0;
   const pct = Number(rate) > 0 ? Number(rate) : DEFAULT_DEPOSIT_RATE;
@@ -143,6 +154,15 @@ const resolvePatientId = async (data = {}) => {
 
 const createBooking = async (data = {}, lang = "vi") => {
   const { doctorId, date, timeType, reason, editBookingId } = data;
+  if (editBookingId) {
+    return {
+      errCode: 1,
+      message:
+        lang === "en"
+          ? "Use the reschedule endpoint to change an existing booking"
+          : "Hãy dùng API dời lịch để thay đổi lịch hẹn hiện có",
+    };
+  }
   const patientName = String(data.patientName || data.fullName || "").trim();
   const phoneNumber = String(data.phoneNumber || "").trim();
 
@@ -404,7 +424,7 @@ const createBooking = async (data = {}, lang = "vi") => {
   };
 };
 
-const getBookingDetail = async (id, lang = "vi") => {
+const getBookingDetail = async (id, lang = "vi", actor = null, token = "") => {
   if (!id) {
     return {
       errCode: 1,
@@ -421,6 +441,15 @@ const getBookingDetail = async (id, lang = "vi") => {
     return {
       errCode: 2,
       message: getMsg("bookingNotFound", lang),
+    };
+  }
+  if (!canManageBooking(booking, actor, token)) {
+    return {
+      errCode: 3,
+      message:
+        lang === "en"
+          ? "You are not allowed to view this booking"
+          : "Bạn không có quyền xem lịch hẹn này",
     };
   }
 
@@ -478,7 +507,7 @@ const getBookingDetail = async (id, lang = "vi") => {
   };
 };
 
-const cancelBooking = async (id, lang = "vi") => {
+const cancelBooking = async (id, lang = "vi", actor = null, token = "") => {
   if (!id) {
     return {
       errCode: 1,
@@ -486,33 +515,84 @@ const cancelBooking = async (id, lang = "vi") => {
     };
   }
 
-  const booking = await db.Booking.findOne({
-    where: { id: Number(id) },
-  });
-
-  if (!booking) {
-    return {
-      errCode: 2,
-      message: getMsg("bookingNotFound", lang),
-    };
-  }
-
-  if (booking.statusId !== "S4") {
-    await booking.update({ statusId: "S4" });
-
-    if (db.Schedule && booking.doctorId && booking.date && booking.timeType) {
-      const slot = await db.Schedule.findOne({
-        where: {
-          doctorId: booking.doctorId,
-          date: booking.date,
-          timeType: booking.timeType,
-        },
-      });
-      if (slot) {
-        const nextCount = Math.max(0, (Number(slot.currentNumber) || 0) - 1);
-        await slot.update({ currentNumber: nextCount });
+  const transaction = await db.sequelize.transaction();
+  let booking;
+  try {
+    booking = await db.Booking.findByPk(Number(id), {
+      transaction,
+      lock: transaction.LOCK.UPDATE,
+    });
+    if (!booking) {
+      await transaction.rollback();
+      return {
+        errCode: 2,
+        message: getMsg("bookingNotFound", lang),
+      };
+    }
+    if (!canManageBooking(booking, actor, token)) {
+      await transaction.rollback();
+      return {
+        errCode: 3,
+        message:
+          lang === "en"
+            ? "You are not allowed to cancel this booking"
+            : "Bạn không có quyền hủy lịch hẹn này",
+      };
+    }
+    if (booking.statusId === "S3") {
+      await transaction.rollback();
+      return {
+        errCode: 4,
+        message:
+          lang === "en"
+            ? "A completed appointment cannot be cancelled"
+            : "Không thể hủy lịch hẹn đã hoàn tất",
+      };
+    }
+    if (booking.statusId !== "S4") {
+      const update = { statusId: "S4" };
+      if (booking.depositStatus === "PAID") {
+        update.depositStatus = "REFUND_PENDING";
+        const invoice = await db.Invoice.findOne({
+          where: { bookingId: booking.id },
+          transaction,
+          lock: transaction.LOCK.UPDATE,
+        });
+        if (invoice) {
+          await invoice.update(
+            { paymentStatusKey: "REFUND_PENDING" },
+            { transaction },
+          );
+        }
+      }
+      await booking.update(update, { transaction });
+      if (db.Schedule && booking.doctorId && booking.date && booking.timeType) {
+        const slot = await db.Schedule.findOne({
+          where: {
+            doctorId: booking.doctorId,
+            date: booking.date,
+            timeType: booking.timeType,
+          },
+          transaction,
+          lock: transaction.LOCK.UPDATE,
+        });
+        if (slot) {
+          await slot.update(
+            {
+              currentNumber: Math.max(
+                0,
+                (Number(slot.currentNumber) || 0) - 1,
+              ),
+            },
+            { transaction },
+          );
+        }
       }
     }
+    await transaction.commit();
+  } catch (error) {
+    if (!transaction.finished) await transaction.rollback();
+    throw error;
   }
 
   let specialtyId = null;
@@ -531,8 +611,141 @@ const cancelBooking = async (id, lang = "vi") => {
       id: booking.id,
       statusId: "S4",
       specialtyId,
+      refundRequired: booking.depositStatus === "REFUND_PENDING",
     },
   };
+};
+
+const rescheduleBooking = async (
+  id,
+  payload = {},
+  lang = "vi",
+  actor = null,
+) => {
+  const date = String(payload.date || "").trim();
+  const timeType = String(payload.timeType || "").trim();
+  if (!id || !date || !timeType) {
+    return {
+      errCode: 1,
+      message: lang === "en" ? "Booking, date and time are required" : "Thiếu mã lịch hẹn, ngày hoặc khung giờ",
+    };
+  }
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+    return {
+      errCode: 1,
+      message: lang === "en" ? "Invalid date" : "Ngày khám không hợp lệ",
+    };
+  }
+
+  const transaction = await db.sequelize.transaction();
+  try {
+    const booking = await db.Booking.findByPk(Number(id), {
+      transaction,
+      lock: transaction.LOCK.UPDATE,
+    });
+    if (!booking) {
+      await transaction.rollback();
+      return { errCode: 2, message: getMsg("bookingNotFound", lang) };
+    }
+    if (!canManageBooking(booking, actor, payload.token)) {
+      await transaction.rollback();
+      return {
+        errCode: 3,
+        message: lang === "en" ? "You are not allowed to reschedule this booking" : "Bạn không có quyền dời lịch hẹn này",
+      };
+    }
+    if (!["S1", "S2"].includes(booking.statusId)) {
+      await transaction.rollback();
+      return {
+        errCode: 4,
+        message: lang === "en" ? "This booking cannot be rescheduled" : "Lịch hẹn này không thể dời",
+      };
+    }
+    if (booking.date === date && booking.timeType === timeType) {
+      await transaction.rollback();
+      return {
+        errCode: 0,
+        message: lang === "en" ? "Booking unchanged" : "Lịch hẹn không thay đổi",
+        data: booking.get({ plain: true }),
+      };
+    }
+
+    const nextSlot = await db.Schedule.findOne({
+      where: { doctorId: booking.doctorId, date, timeType },
+      transaction,
+      lock: transaction.LOCK.UPDATE,
+    });
+    if (!nextSlot) {
+      await transaction.rollback();
+      return {
+        errCode: 5,
+        message: lang === "en" ? "The selected time is not available" : "Khung giờ đã chọn không khả dụng",
+      };
+    }
+    if (Number(nextSlot.currentNumber) >= Number(nextSlot.maxNumber)) {
+      await transaction.rollback();
+      return {
+        errCode: 6,
+        message: lang === "en" ? "The selected time slot is full" : "Khung giờ đã chọn đã kín chỗ",
+      };
+    }
+
+    const duplicate = await db.Booking.findOne({
+      where: {
+        id: { [Op.ne]: booking.id },
+        patientId: booking.patientId,
+        doctorId: booking.doctorId,
+        date,
+        timeType,
+        statusId: { [Op.ne]: "S4" },
+      },
+      transaction,
+    });
+    if (duplicate) {
+      await transaction.rollback();
+      return {
+        errCode: 7,
+        message: getMsg("duplicatePatientSlot", lang),
+      };
+    }
+
+    const oldSlot = await db.Schedule.findOne({
+      where: {
+        doctorId: booking.doctorId,
+        date: booking.date,
+        timeType: booking.timeType,
+      },
+      transaction,
+      lock: transaction.LOCK.UPDATE,
+    });
+    if (!oldSlot) {
+      await transaction.rollback();
+      return {
+        errCode: 8,
+        message: lang === "en" ? "The current slot was not found" : "Không tìm thấy khung giờ hiện tại",
+      };
+    }
+    if (oldSlot.id !== nextSlot.id) {
+      await oldSlot.update(
+        { currentNumber: Math.max(0, Number(oldSlot.currentNumber) - 1) },
+        { transaction },
+      );
+      await nextSlot.update(
+        { currentNumber: Number(nextSlot.currentNumber) + 1 },
+        { transaction },
+      );
+    }
+    await booking.update({ date, timeType }, { transaction });
+    await transaction.commit();
+    return {
+      errCode: 0,
+      message: lang === "en" ? "Booking rescheduled" : "Đã dời lịch hẹn",
+      data: booking.get({ plain: true }),
+    };
+  } catch (error) {
+    if (!transaction.finished) await transaction.rollback();
+    throw error;
+  }
 };
 
 const confirmBookingDeposit = async (payload = {}, lang = "vi") => {
@@ -552,30 +765,97 @@ const confirmBookingDeposit = async (payload = {}, lang = "vi") => {
     };
   }
 
-  const booking = await db.Booking.findOne({
-    where: { id: Number(bookingId) },
-  });
-  if (!booking) {
+  const transaction = await db.sequelize.transaction();
+  try {
+    const booking = await db.Booking.findByPk(Number(bookingId), {
+      transaction,
+      lock: transaction.LOCK.UPDATE,
+    });
+    if (!booking) {
+      await transaction.rollback();
+      return {
+        errCode: 3,
+        message: getMsg("bookingNotFound", lang),
+      };
+    }
+    if (booking.depositStatus === "PAID") {
+      await transaction.rollback();
+      return {
+        errCode:
+          booking.paymentRef === String(paymentRef).trim() ? 0 : 4,
+        message:
+          booking.paymentRef === String(paymentRef).trim()
+            ? getMsg("confirmDepositSuccess", lang)
+            : lang === "en"
+              ? "A deposit has already been confirmed for this booking"
+              : "Lịch hẹn này đã được xác nhận thanh toán tiền cọc",
+        data: booking.get({ plain: true }),
+      };
+    }
+    if (booking.statusId !== "S1") {
+      await transaction.rollback();
+      return {
+        errCode: 4,
+        message:
+          lang === "en"
+            ? "Only pending bookings can have a deposit confirmed"
+            : "Chỉ lịch hẹn đang chờ mới được xác nhận tiền cọc",
+      };
+    }
+
+    const normalizedPaymentRef = String(paymentRef).trim();
+    const normalizedPaymentMethod = String(
+      paymentMethod || "BANK_TRANSFER",
+    ).trim();
+    await booking.update(
+      {
+        depositStatus: "PAID",
+        statusId: "S2",
+        paymentMethod: normalizedPaymentMethod,
+        paymentRef: normalizedPaymentRef,
+        paidAt: new Date(),
+      },
+      { transaction },
+    );
+
+    const paymentStatusKey =
+      Number(booking.depositAmount) >= Number(booking.consultationFee)
+        ? "PAID"
+        : "PARTIAL";
+    const [invoice, invoiceCreated] = await db.Invoice.findOrCreate({
+      where: { bookingId: booking.id },
+      defaults: {
+        bookingId: booking.id,
+        totalAmount: Number(booking.consultationFee) || 0,
+        paymentMethodKey: normalizedPaymentMethod,
+        paymentStatusKey,
+        transactionId: normalizedPaymentRef,
+      },
+      transaction,
+    });
+    if (!invoiceCreated) {
+      await invoice.update(
+        {
+          totalAmount: Number(booking.consultationFee) || 0,
+          paymentMethodKey: normalizedPaymentMethod,
+          paymentStatusKey,
+          transactionId: normalizedPaymentRef,
+        },
+        { transaction },
+      );
+    }
+
+    await transaction.commit();
     return {
-      errCode: 3,
-      message: getMsg("bookingNotFound", lang),
+      errCode: 0,
+      message: getMsg("confirmDepositSuccess", lang),
+      lang: lang === "en" ? "en" : "vi",
+      data: { ...booking.get({ plain: true }), invoice: invoice.get({ plain: true }) },
     };
+  } catch (error) {
+    if (!transaction.finished) await transaction.rollback();
+    throw error;
   }
-
-  await booking.update({
-    depositStatus: "PAID",
-    statusId: "S2",
-    paymentMethod: paymentMethod || "BANK_TRANSFER",
-    paymentRef: String(paymentRef).trim(),
-    paidAt: new Date(),
-  });
-
-  return {
-    errCode: 0,
-    message: getMsg("confirmDepositSuccess", lang),
-    lang: lang === "en" ? "en" : "vi",
-    data: booking.get({ plain: true }),
-  };
 };
 
 const getScheduleDoctorByDate = async (doctorId, date, lang = "vi") => {
@@ -767,6 +1047,7 @@ module.exports = {
   createBooking,
   getBookingDetail,
   cancelBooking,
+  rescheduleBooking,
   getScheduleDoctorByDate,
   confirmBookingDeposit,
   calcThirtyPercent,

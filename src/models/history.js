@@ -14,11 +14,16 @@ module.exports = (sequelize, DataTypes) => {
         targetKey: "id",
         as: "doctorHistoryData",
       });
+      History.belongsTo(models.Booking, {
+        foreignKey: "bookingId",
+        as: "bookingHistoryData",
+      });
     }
   }
 
   History.init(
     {
+      bookingId: DataTypes.INTEGER,
       patientId: DataTypes.INTEGER,
       doctorId: DataTypes.INTEGER,
       description: DataTypes.TEXT,

@@ -51,6 +51,14 @@ module.exports = (sequelize, DataTypes) => {
         type: DataTypes.STRING,
         allowNull: true,
       },
+      phoneNumber: {
+        type: DataTypes.STRING(32),
+        allowNull: true,
+      },
+      image: {
+        type: DataTypes.TEXT("medium"),
+        allowNull: true,
+      },
       gender: {
         type: DataTypes.BOOLEAN,
         allowNull: false,

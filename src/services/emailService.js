@@ -105,7 +105,31 @@ const sendReminderEmail = async ({
   });
 };
 
+const sendRegistrationOtpEmail = async ({ toEmail, otp }) => {
+  const transporter = createTransporter();
+  if (!transporter) {
+    throw new Error("Gmail is not configured for registration OTP delivery.");
+  }
+
+  await transporter.sendMail({
+    from: `"BookingCare" <${process.env.MAIL_USER}>`,
+    to: toEmail,
+    subject: "[BookingCare] Mã xác thực đăng ký",
+    text: `Mã xác thực BookingCare của bạn là ${otp}. Mã có hiệu lực trong 5 phút. Không chia sẻ mã này với bất kỳ ai.`,
+    html: `
+      <div style="font-family:Arial,sans-serif;line-height:1.6;color:#222">
+        <h2>Xác thực email đăng ký BookingCare</h2>
+        <p>Mã OTP của bạn:</p>
+        <p style="font-size:30px;font-weight:bold;letter-spacing:8px;color:#0891b2">${otp}</p>
+        <p>Mã có hiệu lực trong <strong>5 phút</strong>. Vì lý do bảo mật, không chia sẻ mã này với bất kỳ ai.</p>
+        <p>Nếu bạn không yêu cầu đăng ký, hãy bỏ qua email này.</p>
+      </div>
+    `,
+  });
+};
+
 module.exports = {
   sendConfirmationEmail,
   sendReminderEmail,
+  sendRegistrationOtpEmail,
 };
