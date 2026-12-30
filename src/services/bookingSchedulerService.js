@@ -1,8 +1,6 @@
-const { Op } = require("sequelize");
 const db = require("../models");
 const { sendReminderEmail } = require("./emailService");
 
-const CONFIRM_WINDOW_MS = 60 * 1000; // 1 phút
 const REMINDER_LEAD_MS = 2 * 60 * 60 * 1000; // Nhắc trước giờ khám 2 tiếng
 
 const SLOT_START_TIME = {
@@ -52,7 +50,6 @@ const parseAppointmentDateTime = (dateStr, timeType) => {
   return Number.isNaN(dt.getTime()) ? null : dt;
 };
 
-// Xác nhận lịch qua token
 const verifyBookingByToken = async (bookingId, token) => {
   if (!bookingId || !token) {
     return { errCode: 1, message: "Thiếu mã đặt lịch hoặc token xác nhận" };
@@ -69,75 +66,15 @@ const verifyBookingByToken = async (bookingId, token) => {
     return { errCode: 2, message: "Liên kết xác nhận không hợp lệ" };
   }
 
-  if (booking.statusId === "S4") {
-    return {
-      errCode: 3,
-      message: "Lịch hẹn đã quá thời hạn xác nhận (1 phút) hoặc đã bị hủy",
-    };
-  }
-
-  const createdAtMs = new Date(booking.createdAt).getTime();
-  if (
-    Date.now() - createdAtMs > CONFIRM_WINDOW_MS &&
-    booking.statusId === "S1"
-  ) {
-    await releaseExpiredBooking(booking);
-    return {
-      errCode: 3,
-      message: "Đã quá 1 phút xác nhận, khung giờ đã được giải phóng",
-    };
-  }
-
-  await booking.update({
-    statusId: "S2",
-    isConfirmed: db.Booking.rawAttributes?.isConfirmed ? true : undefined,
-    confirmedAt: db.Booking.rawAttributes?.confirmedAt ? new Date() : undefined,
-  });
-
   return {
-    errCode: 0,
-    message: "Xác nhận lịch khám thành công",
-    data: { id: booking.id, statusId: "S2" },
+    errCode: 5,
+    message:
+      "Không cần xác nhận qua email nữa. Vui lòng chờ bác sĩ cập nhật trạng thái lịch hẹn.",
+    data: { id: booking.id, statusId: booking.statusId },
   };
 };
 
-// Giải phóng 1 lịch hết hạn chưa xác nhận
-const releaseExpiredBooking = async (booking) => {
-  await booking.update({ statusId: "S4" });
-
-  if (db.Schedule && booking.doctorId && booking.date && booking.timeType) {
-    const slot = await db.Schedule.findOne({
-      where: {
-        doctorId: booking.doctorId,
-        date: booking.date,
-        timeType: booking.timeType,
-      },
-    });
-    if (slot) {
-      const nextCount = Math.max(0, (Number(slot.currentNumber) || 0) - 1);
-      await slot.update({ currentNumber: nextCount });
-    }
-  }
-};
-
-// Job 1: Quét mỗi 15 giây các lịch S1 quá 1 phút chưa xác nhận để nhả khung giờ
-const releaseUnconfirmedBookingsJob = async () => {
-  if (!db.Booking) return;
-  const cutoff = new Date(Date.now() - CONFIRM_WINDOW_MS);
-
-  const expiredList = await db.Booking.findAll({
-    where: {
-      statusId: "S1",
-      createdAt: { [Op.lt]: cutoff },
-    },
-  });
-
-  for (const item of expiredList) {
-    await releaseExpiredBooking(item);
-  }
-};
-
-// Job 2: Quét mỗi 1 phút các lịch S2 sắp tới giờ khám để gửi email nhắc nhở
+// Quét mỗi phút các lịch đã xác nhận sắp tới giờ khám để gửi email nhắc nhở.
 const sendUpcomingRemindersJob = async () => {
   if (!db.Booking) return;
 
@@ -232,12 +169,6 @@ const startBookingJobs = () => {
   jobsStarted = true;
 
   setInterval(() => {
-    releaseUnconfirmedBookingsJob().catch((err) =>
-      console.error("Release expired booking job error:", err),
-    );
-  }, 15 * 1000);
-
-  setInterval(() => {
     sendUpcomingRemindersJob().catch((err) =>
       console.error("Reminder email job error:", err),
     );
@@ -247,6 +178,5 @@ const startBookingJobs = () => {
 module.exports = {
   verifyBookingByToken,
   startBookingJobs,
-  releaseUnconfirmedBookingsJob,
   sendUpcomingRemindersJob,
 };

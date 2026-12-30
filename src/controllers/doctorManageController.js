@@ -13,6 +13,23 @@ const handleSaveBulkSchedule = async (req, res) => {
   }
 };
 
+const handleGetDoctorScheduleForDate = async (req, res) => {
+  try {
+    const result = await doctorManageService.getDoctorScheduleForDate(
+      req.authUser.id,
+      req.query.date,
+      req.query.lang,
+    );
+    return res.status(result.errCode === 0 ? 200 : 400).json(result);
+  } catch (error) {
+    console.error("Get doctor schedule error:", error);
+    return res.status(500).json({
+      errCode: -1,
+      message: "Không thể tải lịch làm việc.",
+    });
+  }
+};
+
 const handleGetListPatientForDoctor = async (req, res) => {
   try {
     const result = await doctorManageService.getListPatientForDoctor(
@@ -44,6 +61,7 @@ const handleUpdateDoctorBookingStatus = async (req, res) => {
 
 module.exports = {
   handleSaveBulkSchedule,
+  handleGetDoctorScheduleForDate,
   handleGetListPatientForDoctor,
   handleUpdateDoctorBookingStatus,
 };

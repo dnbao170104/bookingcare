@@ -1,6 +1,7 @@
 const express = require("express");
 const router = express.Router();
 const bookingController = require("../controllers/bookingController");
+const paymentController = require("../controllers/paymentController");
 const userController = require("../controllers/userController");
 const scheduleController = require("../controllers/scheduleController");
 const commissionController = require("../controllers/commissionController");
@@ -9,6 +10,7 @@ const doctorManageController = require("../controllers/doctorManageController");
 const adminManageController = require("../controllers/adminManageController");
 const clinicAndDoctorController = require("../controllers/clinicAndDoctorController");
 const clinicalRecordController = require("../controllers/clinicalRecordController");
+const patientBookingController = require("../controllers/patientBookingController");
 const {
   authenticateToken,
   authorizeRole,
@@ -16,6 +18,7 @@ const {
 } = require("../middlewares/authMiddleware");
 // Auth
 router.post("/register/send-otp", userController.handleSendRegistrationOtp);
+router.post("/register/verify-otp", userController.handleVerifyRegistrationOtp);
 router.post("/register", userController.handleRegister);
 router.post("/login", userController.handleLogin);
 
@@ -40,6 +43,24 @@ router.put(
   authenticateToken,
   userController.handleChangeCurrentPassword,
 );
+router.get(
+  "/patient/bookings",
+  authenticateToken,
+  authorizeRole("R3"),
+  patientBookingController.handleGetPatientBookings,
+);
+router.get(
+  "/patient/bookings/:id",
+  authenticateToken,
+  authorizeRole("R3"),
+  patientBookingController.handleGetPatientBookingDetail,
+);
+router.patch(
+  "/patient/bookings/:id/cancel",
+  authenticateToken,
+  authorizeRole("R3"),
+  patientBookingController.handleCancelPatientBooking,
+);
 
 // Booking & Deposit (30%)
 router.post(
@@ -47,6 +68,15 @@ router.post(
   optionalAuthenticateToken,
   bookingController.handleCreateBooking,
 );
+router.post(
+  "/bookings",
+  optionalAuthenticateToken,
+  bookingController.handleCreateBooking,
+);
+router.get("/payments/vnpay/ipn", paymentController.handleVnpayIpn);
+router.get("/payments/vnpay/return", paymentController.handleVnpayReturn);
+router.post("/payments/momo/ipn", paymentController.handleMomoIpn);
+router.post("/payments/vietqr/webhook", paymentController.handleVietQrWebhook);
 router.get("/verify-booking", bookingController.handleVerifyBooking);
 router.post(
   "/booking/confirm-deposit",
@@ -129,6 +159,10 @@ router.post(
   doctorManageController.handleSaveBulkSchedule,
 );
 router.get(
+  "/doctor/schedule-by-date",
+  doctorManageController.handleGetDoctorScheduleForDate,
+);
+router.get(
   "/doctor/list-patient",
   doctorManageController.handleGetListPatientForDoctor,
 );
@@ -143,6 +177,18 @@ router.post(
 router.get(
   "/doctor/bookings/:bookingId/clinical-record",
   clinicalRecordController.handleGetDoctorClinicalRecord,
+);
+router.get(
+  "/doctor/examined-patients",
+  clinicalRecordController.handleGetDoctorExaminedPatients,
+);
+router.get(
+  "/doctor/bookings/:bookingId/medical-record",
+  clinicalRecordController.handleGetDoctorMedicalRecord,
+);
+router.put(
+  "/doctor/bookings/:bookingId/medical-record",
+  clinicalRecordController.handleUpdateDoctorMedicalRecord,
 );
 router.get("/doctor/commissions", commissionController.handleGetCommissions);
 
@@ -178,6 +224,10 @@ router.post("/admin/clinics", adminManageController.handleUpsertClinic);
 router.delete(
   "/admin/clinics/:id",
   adminManageController.handleDeleteClinic,
+);
+router.get(
+  "/admin/bookings/summary",
+  adminManageController.handleGetAdminBookingSummary,
 );
 router.get(
   "/admin/bookings",

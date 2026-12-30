@@ -1,5 +1,6 @@
 const crypto = require("crypto");
 const db = require("../models");
+const { QueryTypes } = require("sequelize");
 const { hashPassword } = require("./userService");
 const { isValidImageValue } = require("../utils/imageValue");
 
@@ -568,6 +569,151 @@ const getAllBookingsForAdmin = async (query = {}) => {
     data: bookings.map((b) => b.get({ plain: true })),
   };
 };
+
+const getAdminBookingSummary = async (query = {}) => {
+  const date = String(query.date || "").trim();
+  let summaryDate = date;
+  if (!summaryDate) {
+    const parts = new Intl.DateTimeFormat("en-CA", {
+      timeZone: "Asia/Ho_Chi_Minh",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    }).formatToParts(new Date());
+    const dateParts = Object.fromEntries(parts.map(({ type, value }) => [type, value]));
+    summaryDate = `${dateParts.year}-${dateParts.month}-${dateParts.day}`;
+  }
+  const [year, month, day] = summaryDate.split("-").map(Number);
+  const parsedDate = new Date(Date.UTC(year, month - 1, day));
+  if (
+    !/^\d{4}-\d{2}-\d{2}$/.test(summaryDate) ||
+    parsedDate.getUTCFullYear() !== year ||
+    parsedDate.getUTCMonth() !== month - 1 ||
+    parsedDate.getUTCDate() !== day
+  ) {
+    return { errCode: 1, message: "Ngày phải có định dạng YYYY-MM-DD hợp lệ." };
+  }
+
+  const search = String(query.search || "").trim().toLocaleLowerCase("vi-VN");
+  if (search.length > 100) {
+    return { errCode: 1, message: "Từ khóa tìm kiếm không được vượt quá 100 ký tự." };
+  }
+
+  const normalizeDoctorImage = (image) => {
+    if (!image) return "";
+    let value = image;
+    if (value && typeof value === "object" && !Buffer.isBuffer(value)) {
+      if (Array.isArray(value.data)) value = Buffer.from(value.data);
+      else return "";
+    }
+    if (Buffer.isBuffer(value)) {
+      if (!value.length) return "";
+      const signature = value.subarray(0, 12).toString("hex");
+      const mimeType = signature.startsWith("89504e470d0a1a0a")
+        ? "image/png"
+        : signature.startsWith("47494638")
+          ? "image/gif"
+          : signature.startsWith("52494646") && signature.includes("57454250")
+            ? "image/webp"
+            : "image/jpeg";
+      return `data:${mimeType};base64,${value.toString("base64")}`;
+    }
+
+    const text = String(value).trim();
+    if (!text) return "";
+    if (/^(data:image\/|https?:\/\/|\/)/i.test(text)) return text;
+    if (/^[A-Za-z0-9+/=\s]+$/.test(text)) {
+      return `data:image/jpeg;base64,${text.replace(/\s/g, "")}`;
+    }
+    return text;
+  };
+
+  const searchPattern = `%${search}%`;
+  const doctors = await db.sequelize.query(
+    `SELECT
+       summary.doctorId AS doctorId,
+       u.firstName AS firstName,
+       u.lastName AS lastName,
+       u.image AS image,
+       summary.totalBookings AS totalBookings,
+       summary.totalPatients AS totalPatients,
+       summary.pendingCount AS pendingCount,
+       summary.confirmedCount AS confirmedCount,
+       summary.doneCount AS doneCount,
+       summary.cancelledCount AS cancelledCount
+     FROM (
+       SELECT
+         b.doctorId AS doctorId,
+         COUNT(*) AS totalBookings,
+         COUNT(DISTINCT b.patientId) AS totalPatients,
+         SUM(CASE WHEN b.statusId = 'S1' THEN 1 ELSE 0 END) AS pendingCount,
+         SUM(CASE WHEN b.statusId = 'S2' THEN 1 ELSE 0 END) AS confirmedCount,
+         SUM(CASE WHEN b.statusId = 'S3' THEN 1 ELSE 0 END) AS doneCount,
+         SUM(CASE WHEN b.statusId = 'S4' THEN 1 ELSE 0 END) AS cancelledCount
+       FROM bookings AS b
+       WHERE b.date = :date
+       GROUP BY b.doctorId
+     ) AS summary
+     LEFT JOIN Users AS u ON u.id = summary.doctorId
+     WHERE (
+         :search = ''
+         OR LOWER(CONCAT_WS(' ', COALESCE(u.lastName, ''), COALESCE(u.firstName, ''))) LIKE :searchPattern
+       )
+     ORDER BY summary.totalBookings DESC, u.lastName ASC, u.firstName ASC`,
+    {
+      replacements: { date: summaryDate, search, searchPattern },
+      type: QueryTypes.SELECT,
+    },
+  );
+  const totalsRows = await db.sequelize.query(
+    `SELECT
+       COUNT(*) AS totalBookings,
+       COUNT(DISTINCT patientId) AS totalPatients,
+       SUM(CASE WHEN statusId = 'S1' THEN 1 ELSE 0 END) AS pendingCount,
+       SUM(CASE WHEN statusId = 'S2' THEN 1 ELSE 0 END) AS confirmedCount,
+       SUM(CASE WHEN statusId = 'S3' THEN 1 ELSE 0 END) AS doneCount,
+       SUM(CASE WHEN statusId = 'S4' THEN 1 ELSE 0 END) AS cancelledCount
+     FROM bookings
+     WHERE date = :date`,
+    {
+      replacements: { date: summaryDate },
+      type: QueryTypes.SELECT,
+    },
+  );
+  const toCount = (value) => Number(value) || 0;
+  const rawTotals = totalsRows[0] || {};
+
+  return {
+    errCode: 0,
+    message: "OK",
+    data: {
+      date: summaryDate,
+      doctors: doctors.map((doctor) => ({
+        doctorId: doctor.doctorId,
+        firstName: doctor.firstName || "",
+        lastName: doctor.lastName || "",
+        doctorName:
+          [doctor.lastName, doctor.firstName].filter(Boolean).join(" ") ||
+          `Bác sĩ #${doctor.doctorId}`,
+        image: normalizeDoctorImage(doctor.image),
+        totalBookings: toCount(doctor.totalBookings),
+        totalPatients: toCount(doctor.totalPatients),
+        pendingCount: toCount(doctor.pendingCount),
+        confirmedCount: toCount(doctor.confirmedCount),
+        doneCount: toCount(doctor.doneCount),
+        cancelledCount: toCount(doctor.cancelledCount),
+      })),
+      totals: {
+        totalBookings: toCount(rawTotals.totalBookings),
+        totalPatients: toCount(rawTotals.totalPatients),
+        pendingCount: toCount(rawTotals.pendingCount),
+        confirmedCount: toCount(rawTotals.confirmedCount),
+        doneCount: toCount(rawTotals.doneCount),
+        cancelledCount: toCount(rawTotals.cancelledCount),
+      },
+    },
+  };
+};
 // Trong adminManageService.js
 const createDoctorAccount = async (payload = {}) => {
   const {
@@ -688,4 +834,5 @@ module.exports = {
   getAdminInvoices,
   updateInvoicePaymentStatus,
   getAllBookingsForAdmin,
+  getAdminBookingSummary,
 };

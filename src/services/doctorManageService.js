@@ -1,87 +1,51 @@
-const { Op } = require("sequelize");
 const db = require("../models");
+const scheduleService = require("./scheduleService");
+const { sendBookingStatusEmail } = require("./emailService");
 
-// Lưu hoặc cập nhật lịch làm việc của bác sĩ theo ngày (giữ currentNumber nếu slot đã tồn tại)
-const saveBulkSchedule = async (payload = {}, lang = "vi") => {
-  const { doctorId, date, slots } = payload;
-
-  if (!doctorId || !date || !Array.isArray(slots)) {
-    return {
-      errCode: 1,
-      message:
-        lang === "en"
-          ? "Missing required fields: doctorId, date, slots"
-          : "Thiếu thông tin bắt buộc: doctorId, date, slots",
-    };
-  }
-
-  const cleanDoctorId = Number(doctorId);
-  const cleanDate = String(date).trim();
-
-  if (!db.Schedule) {
-    return { errCode: 2, message: "Schedule model not found" };
-  }
-
-  const normalizedSlots = slots
-    .map((s) => ({
-      timeType: String(s.timeType || s.key || "").trim(),
-      maxNumber:
-        s.maxNumber !== undefined && s.maxNumber !== null && s.maxNumber !== ""
-          ? Math.max(1, Number(s.maxNumber) || 1)
-          : 1,
-    }))
-    .filter((s) => Boolean(s.timeType));
-
-  const selectedTimeTypes = normalizedSlots.map((s) => s.timeType);
-
-  // Xóa các slot của ngày đó không còn được chọn (chỉ xóa nếu currentNumber === 0)
-  await db.Schedule.destroy({
-    where: {
-      doctorId: cleanDoctorId,
-      date: cleanDate,
-      currentNumber: 0,
-      ...(selectedTimeTypes.length > 0
-        ? { timeType: { [Op.notIn]: selectedTimeTypes } }
-        : {}),
-    },
+const getBookingEmailDetails = async (booking) => {
+  const [patient, doctor, doctorInfo] = await Promise.all([
+    db.User?.findByPk(booking.patientId, { raw: true }),
+    db.User?.findByPk(booking.doctorId, { raw: true }),
+    db.Doctor_Infor?.findOne({
+      where: { doctorId: booking.doctorId },
+      raw: true,
+    }),
+  ]);
+  const specialty = doctorInfo?.specialtyId
+    ? await db.Specialty?.findByPk(doctorInfo.specialtyId, { raw: true })
+    : null;
+  const timeCode = await db.Allcode?.findOne({
+    where: { key: booking.timeType, type: "TIME" },
+    raw: true,
   });
 
-  // Upsert từng khung giờ được chọn
-  for (const item of normalizedSlots) {
-    const existing = await db.Schedule.findOne({
-      where: {
-        doctorId: cleanDoctorId,
-        date: cleanDate,
-        timeType: item.timeType,
-      },
-    });
-
-    if (existing) {
-      await existing.update({
-        maxNumber: Math.max(
-          Number(existing.currentNumber) || 0,
-          item.maxNumber,
-        ),
-      });
-    } else {
-      await db.Schedule.create({
-        doctorId: cleanDoctorId,
-        date: cleanDate,
-        timeType: item.timeType,
-        currentNumber: 0,
-        maxNumber: item.maxNumber,
-      });
-    }
-  }
-
   return {
-    errCode: 0,
-    message:
-      lang === "en"
-        ? "Doctor schedule saved successfully"
-        : "Lưu lịch khám của bác sĩ thành công",
+    toEmail: patient?.email || booking.email || "",
+    patientName:
+      booking.patientName ||
+      [patient?.lastName, patient?.firstName].filter(Boolean).join(" ") ||
+      "Bệnh nhân",
+    doctorName:
+      [doctor?.lastName, doctor?.firstName].filter(Boolean).join(" ") ||
+      `Bác sĩ #${booking.doctorId}`,
+    specialtyName: specialty?.name || "Đang cập nhật",
+    clinicName: doctorInfo?.nameClinic || "Đang cập nhật",
+    clinicAddress: doctorInfo?.addressClinic || "Đang cập nhật",
+    date: booking.date || "Đang cập nhật",
+    timeLabel:
+      timeCode?.valueVi ||
+      timeCode?.value ||
+      booking.timeType ||
+      "Đang cập nhật",
   };
 };
+
+// Lưu hoặc cập nhật lịch làm việc của bác sĩ theo ngày (giữ currentNumber nếu slot đã tồn tại)
+const saveBulkSchedule = async (payload = {}, lang = "vi") =>
+  scheduleService.saveDoctorSchedule(payload, lang);
+
+const getDoctorScheduleForDate = async (doctorId, date, lang = "vi") =>
+  scheduleService.getDoctorScheduleForDate(doctorId, date, lang);
 
 // Lấy danh sách bệnh nhân đặt lịch theo bác sĩ + ngày (+ trạng thái tùy chọn)
 const getListPatientForDoctor = async (query = {}, lang = "vi") => {
@@ -130,6 +94,7 @@ const getListPatientForDoctor = async (query = {}, lang = "vi") => {
             "lastName",
             "phoneNumber",
             "address",
+            "image",
           ],
           raw: true,
         })
@@ -165,6 +130,7 @@ const getListPatientForDoctor = async (query = {}, lang = "vi") => {
       ...b,
       patientName: fullName,
       phoneNumber: b.phoneNumber || user.phoneNumber || "",
+      image: user.image || "",
       email: b.email || user.email || "",
       timeLabel:
         lang === "en"
@@ -234,31 +200,95 @@ const updateDoctorBookingStatus = async (
       };
     }
 
-    await booking.update({ statusId }, { transaction });
+    const cancellationReason = String(
+      payload.cancelReason || payload.reason || "",
+    ).trim();
+    const bookingUpdates = { statusId };
+    const refundRequired =
+      statusId === "S4" &&
+      (booking.paymentStatus === "PAID" || booking.depositStatus === "PAID");
+    if (statusId === "S4" && db.Booking.rawAttributes?.cancelReason) {
+      bookingUpdates.cancelReason = cancellationReason || null;
+    }
+    if (refundRequired && db.Booking.rawAttributes?.paymentStatus) {
+      bookingUpdates.paymentStatus = "REFUND_PENDING";
+    }
+    if (refundRequired && booking.depositStatus === "PAID") {
+      bookingUpdates.depositStatus = "REFUND_PENDING";
+    }
+    await booking.update(bookingUpdates, { transaction });
 
-    if (statusId === "S4" && prevStatus !== "S4" && db.Schedule) {
-      const slot = await db.Schedule.findOne({
-        where: {
-          doctorId: booking.doctorId,
-          date: booking.date,
-          timeType: booking.timeType,
-        },
-        transaction,
-        lock: transaction.LOCK.UPDATE,
-      });
-      if (slot) {
-        await slot.update(
-          {
-            currentNumber: Math.max(
-              0,
-              (Number(slot.currentNumber) || 0) - 1,
-            ),
+    if (statusId === "S4" && prevStatus !== "S4") {
+      if (db.Schedule) {
+        const slot = await db.Schedule.findOne({
+          where: {
+            doctorId: booking.doctorId,
+            date: booking.date,
+            timeType: booking.timeType,
           },
-          { transaction },
-        );
+          transaction,
+          lock: transaction.LOCK.UPDATE,
+        });
+        if (slot) {
+          await slot.update(
+            {
+              currentNumber: Math.max(
+                0,
+                (Number(slot.currentNumber) || 0) - 1,
+              ),
+            },
+            { transaction },
+          );
+        }
+      }
+
+      if (refundRequired) {
+        const invoice = await db.Invoice?.findOne({
+          where: { bookingId: booking.id },
+          transaction,
+          lock: transaction.LOCK.UPDATE,
+        });
+        if (invoice) {
+          await invoice.update(
+            { paymentStatusKey: "REFUND_PENDING" },
+            { transaction },
+          );
+        }
       }
     }
     await transaction.commit();
+
+    if (prevStatus !== statusId) {
+      try {
+        const details = await getBookingEmailDetails(booking.get({ plain: true }));
+        if (
+          details.toEmail &&
+          !String(details.toEmail).endsWith("@bookingcare.local")
+        ) {
+          await sendBookingStatusEmail({
+            ...details,
+            status: statusId === "S2" ? "CONFIRMED" : "CANCELLED",
+            cancelReason:
+              statusId === "S4"
+                ? cancellationReason || booking.cancelReason
+                : "",
+            refundPending:
+              statusId === "S4" &&
+              (booking.paymentStatus === "REFUND_PENDING" ||
+                booking.depositStatus === "REFUND_PENDING"),
+            paymentStatus: booking.paymentStatus,
+            paymentAmount: booking.amount,
+            paymentProvider: booking.paymentProvider,
+          });
+        }
+      } catch (error) {
+        console.error("Send doctor booking status email error:", {
+          bookingId: booking.id,
+          statusId,
+          message: error.message,
+        });
+      }
+    }
   } catch (error) {
     if (!transaction.finished) await transaction.rollback();
     throw error;
@@ -275,6 +305,7 @@ const updateDoctorBookingStatus = async (
 
 module.exports = {
   saveBulkSchedule,
+  getDoctorScheduleForDate,
   getListPatientForDoctor,
   updateDoctorBookingStatus,
 };

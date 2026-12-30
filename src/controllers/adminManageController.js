@@ -171,6 +171,16 @@ const handleGetAllBookingsForAdmin = async (req, res) => {
   }
 };
 
+const handleGetAdminBookingSummary = async (req, res) => {
+  try {
+    const result = await adminManageService.getAdminBookingSummary(req.query);
+    return res.status(result.errCode === 0 ? 200 : 400).json(result);
+  } catch (e) {
+    console.error("Get admin booking summary error:", e);
+    return res.status(500).json({ errCode: -1, message: "Không thể tải thống kê lịch hẹn." });
+  }
+};
+
 module.exports = {
   handleGetAllUsers,
   handleUpsertUserAndDoctorInfor,
@@ -187,4 +197,5 @@ module.exports = {
   handleGetAdminInvoices,
   handleUpdateInvoicePaymentStatus,
   handleGetAllBookingsForAdmin,
+  handleGetAdminBookingSummary,
 };

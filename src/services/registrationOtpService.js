@@ -1,11 +1,16 @@
 const crypto = require("crypto");
+const jwt = require("jsonwebtoken");
 const db = require("../models");
+const { TOKEN_ISSUER, getJwtSecret } = require("./authToken");
 const { sendRegistrationOtpEmail } = require("./emailService");
 
 const OTP_TTL_MS = 5 * 60 * 1000;
 const RESEND_COOLDOWN_MS = 60 * 1000;
 const MAX_ATTEMPTS = 5;
+const REGISTRATION_TOKEN_TTL_SECONDS = 15 * 60;
+const REGISTRATION_TOKEN_AUDIENCE = "bookingcare-registration";
 const pendingOtps = new Map();
+const resendCooldowns = new Map();
 
 const messages = {
   invalidEmail: {
@@ -44,6 +49,9 @@ const cleanupExpiredOtps = () => {
   for (const [email, record] of pendingOtps) {
     if (record.expiresAt <= now) pendingOtps.delete(email);
   }
+  for (const [email, resendAt] of resendCooldowns) {
+    if (resendAt <= now) resendCooldowns.delete(email);
+  }
 };
 
 const cleanupTimer = setInterval(cleanupExpiredOtps, 60 * 1000);
@@ -71,6 +79,7 @@ const requestRegistrationOtp = async (email, lang = "vi") => {
   const validation = validateRegistrationEmail(email, lang);
   if (validation.errCode !== 0) return validation;
 
+  getJwtSecret();
   const normalizedEmail = validation.email;
   const existingUser = await db.User.findOne({
     where: { email: normalizedEmail },
@@ -86,11 +95,13 @@ const requestRegistrationOtp = async (email, lang = "vi") => {
 
   const now = Date.now();
   const currentRecord = pendingOtps.get(normalizedEmail);
-  if (currentRecord && currentRecord.resendAt > now) {
+  const resendAt =
+    resendCooldowns.get(normalizedEmail) || currentRecord?.resendAt || 0;
+  if (resendAt > now) {
     return {
       errCode: 429,
       message: message("otpCooldown", lang),
-      retryAfterSeconds: Math.ceil((currentRecord.resendAt - now) / 1000),
+      retryAfterSeconds: Math.ceil((resendAt - now) / 1000),
     };
   }
 
@@ -102,12 +113,16 @@ const requestRegistrationOtp = async (email, lang = "vi") => {
     attempts: 0,
   };
   pendingOtps.set(normalizedEmail, record);
+  resendCooldowns.set(normalizedEmail, record.resendAt);
 
   try {
     await sendRegistrationOtpEmail({ toEmail: normalizedEmail, otp });
   } catch (error) {
     if (pendingOtps.get(normalizedEmail) === record) {
       pendingOtps.delete(normalizedEmail);
+    }
+    if (resendCooldowns.get(normalizedEmail) === record.resendAt) {
+      resendCooldowns.delete(normalizedEmail);
     }
     throw error;
   }
@@ -149,8 +164,83 @@ const verifyAndConsumeRegistrationOtp = (email, otp, lang = "vi") => {
   return { errCode: 0 };
 };
 
+const verifyRegistrationOtp = async (email, otp, lang = "vi") => {
+  const validation = validateRegistrationEmail(email, lang);
+  if (validation.errCode !== 0) return validation;
+
+  const normalizedEmail = validation.email;
+  const existingUser = await db.User.findOne({
+    where: { email: normalizedEmail },
+    attributes: ["id"],
+    raw: true,
+  });
+  if (existingUser) {
+    return {
+      errCode: 2,
+      message: message("emailExists", lang),
+    };
+  }
+
+  const secret = getJwtSecret();
+  const otpResult = verifyAndConsumeRegistrationOtp(
+    normalizedEmail,
+    otp,
+    lang,
+  );
+  if (otpResult.errCode !== 0) return otpResult;
+
+  return {
+    errCode: 0,
+    message:
+      lang === "en"
+        ? "Email verified. Complete your account registration."
+        : "Email đã được xác thực. Vui lòng hoàn tất thông tin đăng ký.",
+    registrationToken: jwt.sign(
+      { email: normalizedEmail, purpose: "register" },
+      secret,
+      {
+        subject: normalizedEmail,
+        issuer: TOKEN_ISSUER,
+        audience: REGISTRATION_TOKEN_AUDIENCE,
+        expiresIn: REGISTRATION_TOKEN_TTL_SECONDS,
+      },
+    ),
+    expiresInSeconds: REGISTRATION_TOKEN_TTL_SECONDS,
+  };
+};
+
+const isValidRegistrationToken = (token, email) => {
+  if (typeof token !== "string" || !token.trim()) return false;
+
+  let payload;
+  try {
+    payload = jwt.verify(token, getJwtSecret(), {
+      issuer: TOKEN_ISSUER,
+      audience: REGISTRATION_TOKEN_AUDIENCE,
+      subject: email,
+    });
+  } catch (error) {
+    if (
+      error.name === "TokenExpiredError" ||
+      error.name === "JsonWebTokenError" ||
+      error.name === "NotBeforeError"
+    ) {
+      return false;
+    }
+    throw error;
+  }
+
+  return (
+    typeof payload === "object" &&
+    payload.email === email &&
+    payload.purpose === "register"
+  );
+};
+
 module.exports = {
   requestRegistrationOtp,
+  verifyRegistrationOtp,
   validateRegistrationEmail,
   verifyAndConsumeRegistrationOtp,
+  isValidRegistrationToken,
 };

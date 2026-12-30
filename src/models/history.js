@@ -27,6 +27,10 @@ module.exports = (sequelize, DataTypes) => {
       patientId: DataTypes.INTEGER,
       doctorId: DataTypes.INTEGER,
       description: DataTypes.TEXT,
+      diagnosis: DataTypes.TEXT,
+      symptoms: DataTypes.TEXT,
+      instructions: DataTypes.TEXT,
+      followUpDate: DataTypes.DATEONLY,
       files: DataTypes.TEXT,
     },
     {

@@ -9,16 +9,83 @@ const handleSendRegistrationOtp = async (req, res) => {
       lang,
     );
     const statusCode =
-      result.errCode === 0 ? 200 : result.errCode === 429 ? 429 : 400;
+      result.errCode === 0
+        ? 200
+        : result.errCode === 429
+          ? 429
+          : result.errCode === 2
+            ? 409
+            : 400;
     return res.status(statusCode).json(result);
   } catch (error) {
-    console.error("Send registration OTP error:", error.message);
-    return res.status(503).json({
+    const lang = req.lang || "vi";
+    if (error.code === "MAIL_NOT_CONFIGURED") {
+      console.error("Registration OTP mail configuration error:", error.code);
+      return res.status(500).json({
+        errCode: -1,
+        message:
+          lang === "en"
+            ? "Registration email delivery is not configured on the server."
+            : "Máy chủ chưa cấu hình dịch vụ gửi email đăng ký (MAIL_USER/MAIL_PASS).",
+      });
+    }
+    if (error.code === "JWT_SECRET_NOT_CONFIGURED") {
+      console.error("Registration token configuration error:", error.code);
+      return res.status(500).json({
+        errCode: -1,
+        message:
+          lang === "en"
+            ? "Registration token signing is not configured on the server."
+            : "Máy chủ chưa cấu hình khóa ký token xác thực đăng ký (JWT_SECRET).",
+      });
+    }
+    if (error.code === "MAIL_DELIVERY_FAILED") {
+      console.error("Registration OTP mail delivery error:", {
+        code: error.cause?.code || "UNKNOWN",
+        message: error.cause?.message || error.message,
+      });
+      return res.status(502).json({
+        errCode: -1,
+        message:
+          lang === "en"
+            ? `Gmail could not deliver the verification email (${error.cause?.code || "delivery error"}). Please try again.`
+            : `Gmail không gửi được email xác thực (${error.cause?.code || "lỗi gửi mail"}). Vui lòng thử lại.`,
+      });
+    }
+    console.error("Registration OTP request error:", error);
+    return res.status(500).json({
       errCode: -1,
       message:
-        (req.lang || "vi") === "en"
-          ? "Unable to send the verification email. Please try again later."
-          : "Không thể gửi email xác thực. Vui lòng thử lại sau.",
+        lang === "en"
+          ? "Unable to process the OTP request because of a server error."
+          : "Không thể xử lý yêu cầu OTP do lỗi hệ thống. Vui lòng thử lại.",
+    });
+  }
+};
+
+const handleVerifyRegistrationOtp = async (req, res) => {
+  try {
+    const lang = req.lang || "vi";
+    const result = await userService.verifyRegistrationOtp(
+      req.body?.email,
+      req.body?.otp,
+      lang,
+    );
+    const statusCode =
+      result.errCode === 0 ? 200 : result.errCode === 2 ? 409 : 400;
+    return res.status(statusCode).json(result);
+  } catch (error) {
+    console.error("Verify registration OTP error:", error);
+    return res.status(500).json({
+      errCode: -1,
+      message:
+        error.code === "JWT_SECRET_NOT_CONFIGURED"
+          ? (req.lang || "vi") === "en"
+            ? "Registration token signing is not configured on the server."
+            : "Máy chủ chưa cấu hình khóa ký token xác thực đăng ký (JWT_SECRET)."
+          : (req.lang || "vi") === "en"
+            ? "Unable to verify the email because of a server error."
+            : "Không thể xác thực email do lỗi hệ thống. Vui lòng thử lại.",
     });
   }
 };
@@ -169,6 +236,7 @@ const handleChangeCurrentPassword = async (req, res) => {
 
 module.exports = {
   handleSendRegistrationOtp,
+  handleVerifyRegistrationOtp,
   handleRegister,
   handleLogin,
   getAllUsers,

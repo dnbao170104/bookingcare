@@ -61,6 +61,69 @@ const hashPassword = async (password) => {
   return bcrypt.hashSync(password, salt);
 };
 
+const normalizeImageValue = (image) => {
+  if (!image) return "";
+  let buffer = image;
+  if (
+    !Buffer.isBuffer(buffer) &&
+    buffer?.type === "Buffer" &&
+    Array.isArray(buffer.data)
+  ) {
+    buffer = Buffer.from(buffer.data);
+  }
+  if (Buffer.isBuffer(buffer)) {
+    const header = buffer.subarray(0, 16).toString("ascii").trimStart();
+    const mimeType = buffer
+      .subarray(0, 4)
+      .equals(Buffer.from([0x89, 0x50, 0x4e, 0x47]))
+      ? "image/png"
+      : buffer.subarray(0, 3).equals(Buffer.from([0xff, 0xd8, 0xff]))
+        ? "image/jpeg"
+        : header.startsWith("GIF")
+          ? "image/gif"
+          : header.startsWith("<svg") || header.startsWith("<?xml")
+            ? "image/svg+xml"
+            : buffer.subarray(8, 12).toString("ascii") === "WEBP"
+              ? "image/webp"
+              : "image/jpeg";
+    return `data:${mimeType};base64,${buffer.toString("base64")}`;
+  }
+  return String(image);
+};
+
+const getLegacyAllcode = async (model, whereField, whereValue, codeField, type) => {
+  const tableValue = model.getTableName();
+  const tableName =
+    typeof tableValue === "string" ? tableValue : tableValue.tableName;
+  const columns = await db.sequelize
+    .getQueryInterface()
+    .describeTable(tableName);
+  if (!columns[whereField] || !columns[codeField]) return null;
+
+  const escapedTable = tableName.replace(/`/g, "``");
+  const rows = await db.sequelize.query(
+    `SELECT \`${codeField}\` AS codeKey FROM \`${escapedTable}\` WHERE \`${whereField}\` = :whereValue LIMIT 1`,
+    {
+      replacements: { whereValue },
+      type: db.Sequelize.QueryTypes.SELECT,
+    },
+  );
+  const codeKey = rows[0]?.codeKey;
+  if (!codeKey) return null;
+
+  const allcode = await db.Allcode.findOne({
+    where: { key: codeKey, type },
+    attributes: ["key", "valueVi", "valueEn"],
+    raw: true,
+  });
+  return allcode
+    ? {
+        ...allcode,
+        value: allcode.valueVi || allcode.valueEn || allcode.key,
+      }
+    : null;
+};
+
 const getUserTableColumns = async () => {
   const tableName = db.User.getTableName();
   return db.sequelize
@@ -304,6 +367,9 @@ const checkUserEmail = async (email) => {
 const requestRegistrationOtp = (email, lang = "vi") =>
   registrationOtpService.requestRegistrationOtp(email, lang);
 
+const verifyRegistrationOtp = (email, otp, lang = "vi") =>
+  registrationOtpService.verifyRegistrationOtp(email, otp, lang);
+
 const handleRegister = async (data = {}, lang = "vi") => {
   const validation = registrationOtpService.validateRegistrationEmail(
     data.email,
@@ -317,6 +383,7 @@ const handleRegister = async (data = {}, lang = "vi") => {
   const phoneNumber = String(data.phoneNumber || "").trim();
   const password = String(data.password || "");
   const confirmPassword = String(data.confirmPassword || "");
+  const registrationToken = data.registrationToken;
   const address = String(data.address || "").trim();
 
   if (!firstName || !lastName || !phoneNumber || !password || !confirmPassword) {
@@ -370,10 +437,13 @@ const handleRegister = async (data = {}, lang = "vi") => {
           : "Số điện thoại không hợp lệ.",
     };
   }
-  if (!/^\d{6}$/.test(String(data.otp || ""))) {
+  if (!registrationToken) {
     return {
       errCode: 1,
-      message: lang === "en" ? "Enter the 6-digit OTP." : "Vui lòng nhập OTP gồm 6 chữ số.",
+      message:
+        lang === "en"
+          ? "Verify your email before creating an account."
+          : "Vui lòng xác thực email trước khi đăng ký tài khoản.",
     };
   }
   if (
@@ -394,6 +464,21 @@ const handleRegister = async (data = {}, lang = "vi") => {
     };
   }
 
+  if (
+    !registrationOtpService.isValidRegistrationToken(
+      registrationToken,
+      normalizedEmail,
+    )
+  ) {
+    return {
+      errCode: 5,
+      message:
+        lang === "en"
+          ? "Email verification has expired or does not match. Please verify your email again."
+          : "Token xác thực email không hợp lệ, đã hết hạn hoặc không khớp. Vui lòng xác thực lại email.",
+    };
+  }
+
   const validRole = await db.Allcode.findOne({
     where: { key: "R3", type: "ROLE" },
     attributes: ["key"],
@@ -407,13 +492,6 @@ const handleRegister = async (data = {}, lang = "vi") => {
   }
 
   const hashedPassword = await bcrypt.hash(password, SALT_ROUNDS);
-  const otpResult = registrationOtpService.verifyAndConsumeRegistrationOtp(
-    normalizedEmail,
-    data.otp,
-    lang,
-  );
-  if (otpResult.errCode !== 0) return otpResult;
-
   const createPayload = {
     email: normalizedEmail,
     password: hashedPassword,
@@ -546,13 +624,41 @@ const getDoctorDetailById = async (id, lang = "vi") => {
 
   const doctor = await db.User.findOne({
     where: { id: doctorId, roleId: "R2" },
-    attributes: { exclude: ["password"] },
+    attributes: [
+      "id",
+      "email",
+      "firstName",
+      "lastName",
+      "image",
+      "roleId",
+      "isActive",
+    ],
     include: db.Doctor_Infor
       ? [
           {
             model: db.Doctor_Infor,
             as: "Doctor_Infor",
             required: false,
+            include: [
+              ...(db.Clinic
+                ? [
+                    {
+                      model: db.Clinic,
+                      as: "clinicData",
+                      required: false,
+                    },
+                  ]
+                : []),
+              ...(db.Specialty
+                ? [
+                    {
+                      model: db.Specialty,
+                      as: "specialtyData",
+                      required: false,
+                    },
+                  ]
+                : []),
+            ],
           },
         ]
       : [],
@@ -565,10 +671,39 @@ const getDoctorDetailById = async (id, lang = "vi") => {
     };
   }
 
+  const data = doctor.get({ plain: true });
+  data.image = normalizeImageValue(data.image);
+  data.positionData = await getLegacyAllcode(
+    db.User,
+    "id",
+    doctorId,
+    "positionId",
+    "POSITION",
+  );
+  const info = data.Doctor_Infor;
+  if (info) {
+    info.clinicData = info.clinicData
+      ? { ...info.clinicData, image: normalizeImageValue(info.clinicData.image) }
+      : null;
+    info.priceTypeData = await getLegacyAllcode(
+      db.Doctor_Infor,
+      "doctorId",
+      doctorId,
+      "priceId",
+      "PRICE",
+    );
+    const fee = Number(info.consultationFee) || 0;
+    info.priceData = {
+      consultationFee: fee,
+      valueVi: fee ? `${fee.toLocaleString("vi-VN")} đ` : "",
+      valueEn: fee ? `${fee.toLocaleString("en-US")} VND` : "",
+    };
+  }
+
   return {
     errCode: 0,
     message: lang === "en" ? "Doctor details loaded" : "Đã tải thông tin bác sĩ",
-    data: doctor.get({ plain: true }),
+    data,
   };
 };
 
@@ -576,6 +711,7 @@ module.exports = {
   hashPassword,
   checkUserEmail,
   requestRegistrationOtp,
+  verifyRegistrationOtp,
   handleRegister,
   handleLogin,
   getAllUsers,

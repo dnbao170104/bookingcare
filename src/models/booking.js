@@ -16,6 +16,7 @@ module.exports = (sequelize, DataTypes) => {
       date: DataTypes.STRING,
       timeType: DataTypes.STRING,
       token: DataTypes.STRING,
+      cancelReason: DataTypes.TEXT,
 
       // Bổ sung các cột tiền cọc 30% & thanh toán
       consultationFee: {
@@ -35,7 +36,20 @@ module.exports = (sequelize, DataTypes) => {
         defaultValue: "UNPAID",
       },
       paymentMethod: DataTypes.STRING,
+      paymentProvider: {
+        type: DataTypes.STRING,
+        defaultValue: "NONE",
+      },
+      paymentStatus: {
+        type: DataTypes.STRING,
+        defaultValue: "UNPAID",
+      },
+      amount: {
+        type: DataTypes.DECIMAL(12, 2),
+        defaultValue: 0,
+      },
       paymentRef: DataTypes.STRING,
+      transactionRef: DataTypes.STRING,
       paidAt: DataTypes.DATE,
     },
     {

@@ -56,14 +56,20 @@ const createCompletionFinance = async (booking, transaction, inputRate, lang) =>
   const commissionAmount = Math.round((baseAmount * rate) / 100);
   const invoiceModel = db.Invoice;
   const commissionModel = db.Commission;
+  const invoicePaymentMethod =
+    booking.paymentMethod === "ONLINE"
+      ? booking.paymentProvider || "ONLINE"
+      : booking.paymentMethod || "PAY_AT_CLINIC";
+  const invoicePaymentStatus =
+    booking.paymentStatus === "PAID" ? "PAID" : "PENDING";
   const [invoice] = await invoiceModel.findOrCreate({
     where: { bookingId: booking.id },
     defaults: {
       bookingId: booking.id,
       totalAmount: baseAmount,
-      paymentMethodKey: booking.paymentMethod || "PAY_AT_CLINIC",
-      paymentStatusKey: "PENDING",
-      transactionId: booking.paymentRef || null,
+      paymentMethodKey: invoicePaymentMethod,
+      paymentStatusKey: invoicePaymentStatus,
+      transactionId: booking.transactionRef || booking.paymentRef || null,
     },
     transaction,
   });

@@ -1,4 +1,14 @@
+const { Op } = require("sequelize");
 const db = require("../models");
+const {
+  getTimeTypeStartMinutes,
+  isPastDate,
+  isSlotPastOrCurrent,
+  normalizeDateOnly,
+  parseStartMinutes,
+} = require("../utils/appointmentTime");
+
+const DEFAULT_MAX_NUMBER = 10;
 
 const MESSAGES = {
   missingBulkFields: {
@@ -20,6 +30,10 @@ const MESSAGES = {
   getScheduleSuccess: {
     vi: "Lấy lịch khám theo ngày thành công",
     en: "Fetched schedule by date successfully",
+  },
+  scheduleBusyWarning: {
+    vi: "Đã lưu lịch. Một số ca bận vẫn có bệnh nhân đã đặt nên được khóa và giữ nguyên dữ liệu.",
+    en: "Schedule saved. Busy slots with existing bookings were locked and their booking data was preserved.",
   },
   bookingNotFound: {
     vi: "Không tìm thấy lịch hẹn",
@@ -102,9 +116,214 @@ const bulkCreateSchedule = async (data, lang = "vi") => {
   };
 };
 
+const ensureAllTimeSlotsExist = async (doctorId, date, transaction) => {
+  const timeCodes = await db.Allcode.findAll({
+    where: { type: "TIME" },
+    attributes: ["key", "valueVi", "valueEn"],
+    order: [["key", "ASC"]],
+    raw: true,
+    transaction,
+  });
+  const existingRows = await db.Schedule.findAll({
+    where: { doctorId, date },
+    transaction,
+    lock: transaction.LOCK.UPDATE,
+  });
+  const scheduleByTimeType = new Map(
+    existingRows.map((schedule) => [String(schedule.timeType), schedule]),
+  );
+
+  for (const code of timeCodes) {
+    const key = String(code.key);
+    if (!scheduleByTimeType.has(key)) {
+      const schedule = await db.Schedule.create(
+        {
+          doctorId,
+          date,
+          timeType: key,
+          currentNumber: 0,
+          maxNumber: DEFAULT_MAX_NUMBER,
+          isActive: true,
+        },
+        { transaction },
+      );
+      scheduleByTimeType.set(key, schedule);
+    }
+  }
+
+  return { timeCodes, scheduleByTimeType };
+};
+
+const getDoctorScheduleForDate = async (doctorId, date, lang = "vi") => {
+  if (!doctorId || !/^\d{4}-\d{2}-\d{2}$/.test(String(date || ""))) {
+    return {
+      errCode: 1,
+      message: getMsg("missingQueryFields", lang),
+      data: [],
+    };
+  }
+  const transaction = await db.sequelize.transaction();
+  try {
+    const { timeCodes, scheduleByTimeType } = await ensureAllTimeSlotsExist(
+      Number(doctorId),
+      String(date),
+      transaction,
+    );
+    const data = [];
+    for (const code of timeCodes) {
+      const schedule = scheduleByTimeType.get(String(code.key));
+      const startMinutes =
+        parseStartMinutes(code.valueVi) ?? parseStartMinutes(code.valueEn);
+      data.push({
+        id: schedule.id,
+        scheduleId: schedule.id,
+        doctorId: schedule.doctorId,
+        date: schedule.date,
+        timeType: schedule.timeType,
+        currentNumber: Number(schedule.currentNumber) || 0,
+        maxNumber: Number(schedule.maxNumber) || DEFAULT_MAX_NUMBER,
+        isOpened: schedule.isActive !== false,
+        isActive: schedule.isActive !== false,
+        isPast: isSlotPastOrCurrent(date, startMinutes),
+        label:
+          lang === "en"
+            ? code.valueEn || code.valueVi || code.key
+            : code.valueVi || code.valueEn || code.key,
+        timeTypeData: {
+          key: code.key,
+          valueVi: code.valueVi,
+          valueEn: code.valueEn,
+          value:
+            lang === "en"
+              ? code.valueEn || code.valueVi || code.key
+              : code.valueVi || code.valueEn || code.key,
+        },
+      });
+    }
+    await transaction.commit();
+    return {
+      errCode: 0,
+      message: getMsg("getScheduleSuccess", lang),
+      lang: lang === "en" ? "en" : "vi",
+      data,
+    };
+  } catch (error) {
+    if (!transaction.finished) await transaction.rollback();
+    throw error;
+  }
+};
+
+const saveDoctorSchedule = async (data = {}, lang = "vi") => {
+  const { doctorId, date, slots } = data;
+  if (!doctorId || !/^\d{4}-\d{2}-\d{2}$/.test(String(date || ""))) {
+    return {
+      errCode: 1,
+      message:
+        lang === "en"
+          ? "A doctor and valid date are required."
+          : "Vui lòng chọn bác sĩ và ngày hợp lệ.",
+    };
+  }
+  if (!Array.isArray(slots)) {
+    return {
+      errCode: 1,
+      message:
+        lang === "en"
+          ? "Slots must be an array."
+          : "Danh sách ca khám không hợp lệ.",
+    };
+  }
+
+  const normalizedDate = String(date);
+  const selectedSlots = new Map();
+  for (const slot of slots) {
+    const timeType = String(
+      typeof slot === "string" ? slot : slot?.timeType || slot?.key || "",
+    ).trim();
+    if (!timeType || selectedSlots.has(timeType)) {
+      return {
+        errCode: 1,
+        message:
+          lang === "en"
+            ? "The selected slot list contains an invalid or duplicate slot."
+            : "Danh sách ca mở có mã không hợp lệ hoặc bị trùng.",
+      };
+    }
+    selectedSlots.set(
+      timeType,
+      typeof slot === "object" ? Number(slot.maxNumber) : DEFAULT_MAX_NUMBER,
+    );
+  }
+
+  const transaction = await db.sequelize.transaction();
+  try {
+    const { timeCodes, scheduleByTimeType } = await ensureAllTimeSlotsExist(
+      Number(doctorId),
+      normalizedDate,
+      transaction,
+    );
+    const allowedTimeTypes = new Set(timeCodes.map((code) => String(code.key)));
+    for (const timeType of selectedSlots.keys()) {
+      if (!allowedTimeTypes.has(timeType)) {
+        await transaction.rollback();
+        return {
+          errCode: 1,
+          message:
+            lang === "en"
+              ? `Unknown time slot: ${timeType}`
+              : `Không tìm thấy mã ca khám ${timeType}.`,
+        };
+      }
+    }
+
+    const busySlots = [];
+    for (const code of timeCodes) {
+      const timeType = String(code.key);
+      const schedule = scheduleByTimeType.get(timeType);
+      const wantsActive = selectedSlots.has(timeType);
+      const currentNumber = Number(schedule.currentNumber) || 0;
+      const requestedMax = selectedSlots.get(timeType);
+      const maxNumber =
+        Number.isFinite(requestedMax) && requestedMax > 0
+          ? Math.max(currentNumber, requestedMax)
+          : Number(schedule.maxNumber) || DEFAULT_MAX_NUMBER;
+
+      if (!wantsActive && currentNumber > 0) busySlots.push(timeType);
+      await schedule.update(
+        {
+          isActive: wantsActive,
+          maxNumber,
+        },
+        { transaction },
+      );
+    }
+    await transaction.commit();
+
+    return {
+      errCode: 0,
+      message:
+        busySlots.length > 0
+          ? getMsg("scheduleBusyWarning", lang)
+          : lang === "en"
+            ? "All appointment slots have been saved."
+            : "Đã lưu trạng thái tất cả ca khám.",
+      busySlots,
+      data: {
+        date: normalizedDate,
+        openedCount: selectedSlots.size,
+        closedCount: timeCodes.length - selectedSlots.size,
+      },
+    };
+  } catch (error) {
+    if (!transaction.finished) await transaction.rollback();
+    throw error;
+  }
+};
+
 // Lấy danh sách khung giờ khả dụng của bác sĩ theo ngày
 const getScheduleByDate = async (doctorId, date, lang = "vi") => {
-  if (!doctorId || !date) {
+  const normalizedDate = normalizeDateOnly(date);
+  if (!doctorId || !normalizedDate) {
     return {
       errCode: 1,
       message: getMsg("missingQueryFields", lang),
@@ -112,11 +331,51 @@ const getScheduleByDate = async (doctorId, date, lang = "vi") => {
     };
   }
 
+  if (isPastDate(normalizedDate)) {
+    return {
+      errCode: 0,
+      message: getMsg("getScheduleSuccess", lang),
+      lang: lang === "en" ? "en" : "vi",
+      data: [],
+      availabilityState: "past_date",
+    };
+  }
+
+  const scheduleTable = db.Schedule.getTableName();
+  const scheduleColumns = await db.sequelize
+    .getQueryInterface()
+    .describeTable(
+      typeof scheduleTable === "string"
+        ? scheduleTable
+        : scheduleTable.tableName,
+    );
+  const activeColumn = db.Schedule.rawAttributes.isActive?.field || "isActive";
+  const scheduleAttributes = Object.keys(db.Schedule.rawAttributes).filter(
+    (attribute) =>
+      scheduleColumns[db.Schedule.rawAttributes[attribute].field || attribute],
+  );
+  const where = {
+    doctorId,
+    [Op.or]: [
+      { date: normalizedDate },
+      { date: { [Op.like]: `${normalizedDate}%` } },
+    ],
+  };
+  if (scheduleColumns[activeColumn]) {
+    where[Op.and] = [
+      {
+        [Op.or]: [
+          { isActive: true },
+          { isActive: 1 },
+          { isActive: null },
+        ],
+      },
+    ];
+  }
+
   const rows = await db.Schedule.findAll({
-    where: {
-      doctorId,
-      date: String(date).trim(),
-    },
+    attributes: scheduleAttributes,
+    where,
     include: db.Allcode
       ? [
           {
@@ -130,20 +389,49 @@ const getScheduleByDate = async (doctorId, date, lang = "vi") => {
     order: [["id", "ASC"]],
   });
 
-  const data = rows.map((row) => {
+  const data = [];
+  let filteredPastCount = 0;
+  let invalidTimeCount = 0;
+  for (const row of rows) {
     const plain = row.get({ plain: true });
+    const startMinutes =
+      parseStartMinutes(plain.timeTypeData?.valueVi) ??
+      parseStartMinutes(plain.timeTypeData?.valueEn) ??
+      (await getTimeTypeStartMinutes(plain.timeType));
+    if (startMinutes === null) {
+      invalidTimeCount += 1;
+      continue;
+    }
+    if (isSlotPastOrCurrent(normalizedDate, startMinutes)) {
+      filteredPastCount += 1;
+      continue;
+    }
     if (plain.timeTypeData) {
       plain.timeTypeData.value =
         lang === "en" ? plain.timeTypeData.valueEn : plain.timeTypeData.valueVi;
     }
-    return plain;
-  });
+    plain.isOpened = true;
+    plain.isActive = plain.isActive !== false && plain.isActive !== 0;
+    plain.isSelectable =
+      Number(plain.currentNumber) < Number(plain.maxNumber);
+    plain.isFull = !plain.isSelectable;
+    data.push(plain);
+  }
 
   return {
     errCode: 0,
     message: getMsg("getScheduleSuccess", lang),
     lang: lang === "en" ? "en" : "vi",
     data,
+    availabilityState:
+      data.length > 0
+        ? "available"
+        : rows.length > 0 && filteredPastCount === rows.length
+          ? "no_future_slots"
+          : invalidTimeCount > 0
+            ? "invalid_time_config"
+            : "no_open_slots",
+    filteredPastCount,
   };
 };
 
@@ -205,12 +493,22 @@ const updateBookingStatus = async (payload, lang = "vi") => {
       )
     ) {
       updateData.depositStatus = depositAction;
-    } else if (normalizedStatusId === "S4" && booking.depositStatus === "PAID") {
-      updateData.depositStatus = "REFUND_PENDING";
+    }
+    if (normalizedStatusId === "S4") {
+      if (booking.depositStatus === "PAID") {
+        updateData.depositStatus = "REFUND_PENDING";
+      }
+      if (
+        booking.paymentStatus === "PAID" &&
+        db.Booking.rawAttributes?.paymentStatus
+      ) {
+        updateData.paymentStatus = "REFUND_PENDING";
+      }
     }
     if (
       normalizedStatusId === "S4" &&
-      updateData.depositStatus === "REFUND_PENDING" &&
+      (updateData.depositStatus === "REFUND_PENDING" ||
+        updateData.paymentStatus === "REFUND_PENDING") &&
       db.Invoice
     ) {
       const invoice = await db.Invoice.findOne({
@@ -269,6 +567,8 @@ const updateBookingStatus = async (payload, lang = "vi") => {
 
 module.exports = {
   bulkCreateSchedule,
+  getDoctorScheduleForDate,
   getScheduleByDate,
+  saveDoctorSchedule,
   updateBookingStatus,
 };

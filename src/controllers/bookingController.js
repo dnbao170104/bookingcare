@@ -10,9 +10,11 @@ const handleCreateBooking = async (req, res) => {
     const payload = {
       ...req.body,
       patientId: req.authUser?.roleId === "R3" ? req.authUser.id : null,
+      clientIp: req.ip,
     };
     const result = await bookingService.createBooking(payload, lang);
-    const statusCode = result.errCode === 0 ? 201 : 400;
+    const statusCode =
+      result.errCode === 0 ? 201 : result.errCode === 7 ? 503 : 400;
     return res.status(statusCode).json(result);
   } catch (error) {
     console.error("Create booking error:", error);
@@ -33,7 +35,13 @@ const handleVerifyBooking = async (req, res) => {
       req.query.token,
     );
     const statusCode =
-      result.errCode === 0 ? 200 : result.errCode === 2 ? 404 : 400;
+      result.errCode === 0
+        ? 200
+        : result.errCode === 2
+          ? 404
+          : result.errCode === 5
+            ? 410
+            : 400;
     return res.status(statusCode).json(result);
   } catch (error) {
     console.error("Verify booking error:", error);

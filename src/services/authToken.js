@@ -6,7 +6,11 @@ const TOKEN_EXPIRATION = "8h";
 const getJwtSecret = () => {
   const secret = process.env.JWT_SECRET;
   if (!secret || Buffer.byteLength(secret, "utf8") < 32) {
-    throw new Error("JWT_SECRET must be configured with at least 32 bytes");
+    const error = new Error(
+      "JWT_SECRET must be configured with at least 32 bytes",
+    );
+    error.code = "JWT_SECRET_NOT_CONFIGURED";
+    throw error;
   }
   return secret;
 };

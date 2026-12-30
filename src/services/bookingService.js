@@ -1,7 +1,8 @@
 const crypto = require("crypto");
 const { Op } = require("sequelize");
 const db = require("../models");
-const { sendConfirmationEmail } = require("./emailService");
+const paymentService = require("./paymentService");
+const { isAppointmentInFuture } = require("../utils/appointmentTime");
 
 const DEFAULT_DEPOSIT_RATE = 30;
 
@@ -10,10 +11,10 @@ const TIME_SLOT_LABELS = {
   T2: "09:00 - 10:00",
   T3: "10:00 - 11:00",
   T4: "11:00 - 12:00",
-  T5: "13:00 - 14:00",
-  T6: "14:00 - 15:00",
-  T7: "15:00 - 16:00",
-  T8: "16:00 - 17:00",
+  T5: "13:30 - 14:30",
+  T6: "14:30 - 15:30",
+  T7: "15:30 - 16:30",
+  T8: "16:30 - 17:30",
 };
 
 const MESSAGES = {
@@ -36,6 +37,10 @@ const MESSAGES = {
   slotFull: {
     vi: "Khung giờ này đã đạt số lượng bệnh nhân tối đa",
     en: "This time slot has reached maximum patient capacity",
+  },
+  slotInPast: {
+    vi: "Không thể đặt lịch vào ca đã qua hoặc đã tới giờ.",
+    en: "Cannot book a slot that has already started.",
   },
   duplicatePatientSlot: {
     vi: "Bạn đã đặt khung giờ này với bác sĩ trong ngày đã chọn",
@@ -87,8 +92,50 @@ const calcThirtyPercent = (consultationFee, rate = DEFAULT_DEPOSIT_RATE) => {
   return { fee, pct, depositAmount, remainingAmount };
 };
 
+const releaseFailedPaymentBooking = async (bookingId) => {
+  const transaction = await db.sequelize.transaction();
+  try {
+    const booking = await db.Booking.findByPk(bookingId, {
+      transaction,
+      lock: transaction.LOCK.UPDATE,
+    });
+    if (booking && booking.paymentStatus === "PENDING" && booking.statusId === "S1") {
+      await booking.update(
+        { statusId: "S4", paymentStatus: "FAILED" },
+        { transaction },
+      );
+      if (db.Schedule) {
+        const slot = await db.Schedule.findOne({
+          where: {
+            doctorId: booking.doctorId,
+            date: booking.date,
+            timeType: booking.timeType,
+          },
+          transaction,
+          lock: transaction.LOCK.UPDATE,
+        });
+        if (slot) {
+          await slot.update(
+            {
+              currentNumber: Math.max(
+                0,
+                (Number(slot.currentNumber) || 0) - 1,
+              ),
+            },
+            { transaction },
+          );
+        }
+      }
+    }
+    await transaction.commit();
+  } catch (error) {
+    if (!transaction.finished) await transaction.rollback();
+    throw error;
+  }
+};
+
 // Tìm hoặc tạo user bệnh nhân khi người dùng đặt lịch không đăng nhập
-const resolvePatientId = async (data = {}) => {
+const resolvePatientId = async (data = {}, transaction) => {
   if (data.patientId) {
     return Number(data.patientId);
   }
@@ -117,6 +164,7 @@ const resolvePatientId = async (data = {}) => {
   if (conditions.length > 0) {
     existingUser = await db.User.findOne({
       where: { [Op.or]: conditions },
+      transaction,
     });
   }
 
@@ -148,7 +196,7 @@ const resolvePatientId = async (data = {}) => {
     newUserPayload.roleId = "R3";
   }
 
-  const createdUser = await db.User.create(newUserPayload);
+  const createdUser = await db.User.create(newUserPayload, { transaction });
   return createdUser.id;
 };
 
@@ -221,79 +269,36 @@ const createBooking = async (data = {}, lang = "vi") => {
     };
   }
 
-  // 2. Kiểm tra khung giờ có nằm trong lịch bác sĩ đã đăng ký và còn chỗ (currentNumber < maxNumber) không
-  let matchedSchedule = null;
-
-  if (db.Schedule) {
-    matchedSchedule = await db.Schedule.findOne({
-      where: {
-        doctorId: cleanDoctorId,
-        date: cleanDate,
-        timeType: cleanTimeType,
-      },
-    });
-
-    if (!matchedSchedule) {
-      return {
-        errCode: 3,
-        message: getMsg("noScheduleSlot", lang),
-      };
-    }
-
-    const currentNum = Number(matchedSchedule.currentNumber) || 0;
-    const maxNum =
-      matchedSchedule.maxNumber !== null &&
-      matchedSchedule.maxNumber !== undefined
-        ? Number(matchedSchedule.maxNumber)
-        : null;
-
-    if (maxNum !== null && maxNum > 0 && currentNum >= maxNum) {
-      return {
-        errCode: 4,
-        message: getMsg("slotFull", lang),
-      };
-    }
-  }
-
-  const cleanPatientId = await resolvePatientId(data);
-  if (!cleanPatientId) {
-    return {
-      errCode: 1,
-      message: "Không thể xác định thông tin bệnh nhân",
-    };
-  }
-
-  // 3. Chống 1 bệnh nhân đặt trùng cùng 1 khung giờ của cùng 1 bác sĩ (bỏ qua S4 và chính lịch đang sửa)
-  const duplicateWhere = {
-    doctorId: cleanDoctorId,
-    patientId: cleanPatientId,
-    date: cleanDate,
-    timeType: cleanTimeType,
-    statusId: { [Op.ne]: "S4" },
-  };
-  if (editBookingId) {
-    duplicateWhere.id = { [Op.ne]: Number(editBookingId) };
-  }
-
-  const duplicateBooking = await db.Booking.findOne({
-    where: duplicateWhere,
-    raw: true,
-  });
-
-  if (duplicateBooking) {
-    return {
-      errCode: 4,
-      message: getMsg("duplicatePatientSlot", lang),
-    };
-  }
-
   const { depositAmount, remainingAmount } = calcThirtyPercent(fee, rate);
+  const paymentMethod = String(data.paymentMethod || "PAY_AT_CLINIC").toUpperCase();
+  const paymentProvider =
+    paymentMethod === "ONLINE"
+      ? String(data.paymentProvider || "").toUpperCase()
+      : "NONE";
+  if (!["PAY_AT_CLINIC", "ONLINE"].includes(paymentMethod)) {
+    return { errCode: 1, message: "Hình thức thanh toán không hợp lệ." };
+  }
+  if (
+    paymentMethod === "ONLINE" &&
+    !["VNPAY", "MOMO", "VIETQR"].includes(paymentProvider)
+  ) {
+    return { errCode: 1, message: "Vui lòng chọn cổng thanh toán online." };
+  }
+  if (paymentMethod === "ONLINE") {
+    try {
+      paymentService.assertProviderConfigured(paymentProvider);
+    } catch (error) {
+      return {
+        errCode: 7,
+        message: error.message || "Cổng thanh toán chưa được cấu hình.",
+      };
+    }
+  }
   const token = crypto.randomBytes(16).toString("hex");
 
   const bookingPayload = {
     statusId: "S1",
     doctorId: cleanDoctorId,
-    patientId: cleanPatientId,
     date: cleanDate,
     timeType: cleanTimeType,
     token,
@@ -301,6 +306,10 @@ const createBooking = async (data = {}, lang = "vi") => {
     depositRate: rate,
     depositAmount,
     depositStatus: "UNPAID",
+    paymentMethod,
+    paymentProvider,
+    paymentStatus: paymentMethod === "ONLINE" ? "PENDING" : "UNPAID",
+    amount: fee,
   };
 
   const extraFields = {
@@ -315,7 +324,7 @@ const createBooking = async (data = {}, lang = "vi") => {
     additionalPatients: data.additionalPatients
       ? String(data.additionalPatients).trim()
       : "",
-    paymentMethod: data.paymentMethod || "PAY_AT_CLINIC",
+    paymentMethod,
     bookingFor: data.bookingFor || "SELF",
   };
 
@@ -325,90 +334,118 @@ const createBooking = async (data = {}, lang = "vi") => {
     }
   });
 
+  const transaction = await db.sequelize.transaction();
   let bookingRecord;
-  let isUpdatingExisting = false;
-  let oldScheduleSnapshot = null;
-
-  if (editBookingId) {
-    const target = await db.Booking.findOne({
-      where: { id: Number(editBookingId) },
-    });
-    if (target) {
-      isUpdatingExisting = true;
-      oldScheduleSnapshot = {
-        doctorId: target.doctorId,
-        date: target.date,
-        timeType: target.timeType,
+  let cleanPatientId;
+  try {
+    if (!(await isAppointmentInFuture(cleanDate, cleanTimeType, transaction))) {
+      await transaction.rollback();
+      return {
+        errCode: 6,
+        message: getMsg("slotInPast", lang),
       };
-      await target.update(bookingPayload);
-      bookingRecord = target;
     }
-  }
 
-  if (!bookingRecord) {
-    bookingRecord = await db.Booking.create(bookingPayload);
-  }
-
-  // 4. Cập nhật sĩ số currentNumber trên Schedule
-  if (db.Schedule) {
-    const slotChanged =
-      isUpdatingExisting &&
-      oldScheduleSnapshot &&
-      (Number(oldScheduleSnapshot.doctorId) !== cleanDoctorId ||
-        String(oldScheduleSnapshot.date) !== cleanDate ||
-        String(oldScheduleSnapshot.timeType) !== cleanTimeType);
-
-    if (!isUpdatingExisting && matchedSchedule) {
-      const nextCount = (Number(matchedSchedule.currentNumber) || 0) + 1;
-      await matchedSchedule.update({ currentNumber: nextCount });
-    } else if (slotChanged) {
-      const oldSlot = await db.Schedule.findOne({
+    let matchedSchedule = null;
+    if (db.Schedule) {
+      matchedSchedule = await db.Schedule.findOne({
         where: {
-          doctorId: oldScheduleSnapshot.doctorId,
-          date: oldScheduleSnapshot.date,
-          timeType: oldScheduleSnapshot.timeType,
+          doctorId: cleanDoctorId,
+          date: cleanDate,
+          timeType: cleanTimeType,
+          isActive: true,
         },
+        transaction,
+        lock: transaction.LOCK.UPDATE,
       });
-      if (oldSlot) {
-        const decCount = Math.max(0, (Number(oldSlot.currentNumber) || 0) - 1);
-        await oldSlot.update({ currentNumber: decCount });
+
+      if (!matchedSchedule) {
+        await transaction.rollback();
+        return {
+          errCode: 3,
+          message: getMsg("noScheduleSlot", lang),
+        };
       }
-      if (matchedSchedule) {
-        const incCount = (Number(matchedSchedule.currentNumber) || 0) + 1;
-        await matchedSchedule.update({ currentNumber: incCount });
+
+      const currentNum = Number(matchedSchedule.currentNumber) || 0;
+      const maxNum =
+        matchedSchedule.maxNumber !== null &&
+        matchedSchedule.maxNumber !== undefined
+          ? Number(matchedSchedule.maxNumber)
+          : null;
+
+      if (maxNum !== null && maxNum > 0 && currentNum >= maxNum) {
+        await transaction.rollback();
+        return {
+          errCode: 4,
+          message: getMsg("slotFull", lang),
+        };
       }
     }
+
+    cleanPatientId = await resolvePatientId(data, transaction);
+    if (!cleanPatientId) {
+      await transaction.rollback();
+      return {
+        errCode: 1,
+        message: "Không thể xác định thông tin bệnh nhân",
+      };
+    }
+    bookingPayload.patientId = cleanPatientId;
+
+    const duplicateBooking = await db.Booking.findOne({
+      where: {
+        doctorId: cleanDoctorId,
+        patientId: cleanPatientId,
+        date: cleanDate,
+        timeType: cleanTimeType,
+        statusId: { [Op.ne]: "S4" },
+      },
+      transaction,
+      lock: transaction.LOCK.UPDATE,
+    });
+
+    if (duplicateBooking) {
+      await transaction.rollback();
+      return {
+        errCode: 4,
+        message: getMsg("duplicatePatientSlot", lang),
+      };
+    }
+
+    bookingRecord = await db.Booking.create(bookingPayload, { transaction });
+    if (matchedSchedule) {
+      await matchedSchedule.update(
+        { currentNumber: (Number(matchedSchedule.currentNumber) || 0) + 1 },
+        { transaction },
+      );
+    }
+    await transaction.commit();
+  } catch (error) {
+    if (!transaction.finished) await transaction.rollback();
+    throw error;
   }
 
   const plain = bookingRecord.get({ plain: true });
-  const targetEmail = String(data.email || "").trim();
-  if (targetEmail && !targetEmail.endsWith("@bookingcare.local")) {
-    let doctorName = `Bác sĩ #${cleanDoctorId}`;
-    if (db.User) {
-      const doc = await db.User.findOne({
-        where: { id: cleanDoctorId },
-        attributes: ["firstName", "lastName", "email"],
-        raw: true,
+  let checkout = {};
+  if (paymentMethod === "ONLINE") {
+    try {
+      checkout = await paymentService.createCheckout(plain, {
+        clientIp: data.clientIp,
       });
-      if (doc) {
-        doctorName =
-          [doc.lastName, doc.firstName].filter(Boolean).join(" ") || doc.email;
-      }
+    } catch (error) {
+      console.error("Create online payment checkout failed:", {
+        bookingId: plain.id,
+        provider: paymentProvider,
+        message: error.message,
+      });
+      await releaseFailedPaymentBooking(plain.id);
+      return {
+        errCode: 7,
+        message:
+          "Không thể khởi tạo thanh toán online lúc này. Lịch chưa được giữ; vui lòng thử lại hoặc thanh toán tại cơ sở.",
+      };
     }
-
-    const frontendUrl = (
-      process.env.FRONTEND_URL || "http://localhost:5173"
-    ).replace(/\/+$/, "");
-    const confirmUrl = `${frontendUrl}/verify-booking?bookingId=${plain.id}&token=${token}`;
-
-    sendConfirmationEmail({
-      toEmail: targetEmail,
-      patientName,
-      doctorName,
-      date: cleanDate,
-      timeLabel: TIME_SLOT_LABELS[cleanTimeType] || cleanTimeType,
-      confirmUrl,
-    }).catch((err) => console.error("Send confirm email error:", err));
   }
 
   return {
@@ -420,6 +457,7 @@ const createBooking = async (data = {}, lang = "vi") => {
       patientName: plain.patientName || patientName,
       phoneNumber: plain.phoneNumber || phoneNumber,
       remainingAmountAtClinic: remainingAmount,
+      ...checkout,
     },
   };
 };
@@ -503,6 +541,7 @@ const getBookingDetail = async (id, lang = "vi", actor = null, token = "") => {
       clinicAddress: doctorInfor?.addressClinic || "TP. Hồ Chí Minh",
       specialtyId: doctorInfor?.specialtyId || null,
       timeLabel: TIME_SLOT_LABELS[booking.timeType] || booking.timeType,
+      paymentInstructions: paymentService.getPaymentInstructions(booking),
     },
   };
 };
@@ -551,8 +590,15 @@ const cancelBooking = async (id, lang = "vi", actor = null, token = "") => {
     }
     if (booking.statusId !== "S4") {
       const update = { statusId: "S4" };
+      const needsRefund =
+        booking.paymentStatus === "PAID" || booking.depositStatus === "PAID";
       if (booking.depositStatus === "PAID") {
         update.depositStatus = "REFUND_PENDING";
+      }
+      if (needsRefund && db.Booking.rawAttributes?.paymentStatus) {
+        update.paymentStatus = "REFUND_PENDING";
+      }
+      if (needsRefund) {
         const invoice = await db.Invoice.findOne({
           where: { bookingId: booking.id },
           transaction,
@@ -611,7 +657,11 @@ const cancelBooking = async (id, lang = "vi", actor = null, token = "") => {
       id: booking.id,
       statusId: "S4",
       specialtyId,
-      refundRequired: booking.depositStatus === "REFUND_PENDING",
+      depositStatus: booking.depositStatus,
+      paymentStatus: booking.paymentStatus,
+      refundRequired:
+        booking.paymentStatus === "REFUND_PENDING" ||
+        booking.depositStatus === "REFUND_PENDING",
     },
   };
 };
@@ -670,8 +720,19 @@ const rescheduleBooking = async (
       };
     }
 
+    if (!(await isAppointmentInFuture(date, timeType, transaction))) {
+      await transaction.rollback();
+      return {
+        errCode: 9,
+        message:
+          lang === "en"
+            ? "Cannot reschedule to a slot that has already started."
+            : "Không thể dời lịch vào ca đã qua hoặc đã tới giờ.",
+      };
+    }
+
     const nextSlot = await db.Schedule.findOne({
-      where: { doctorId: booking.doctorId, date, timeType },
+      where: { doctorId: booking.doctorId, date, timeType, isActive: true },
       transaction,
       lock: transaction.LOCK.UPDATE,
     });
